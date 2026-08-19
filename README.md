@@ -58,7 +58,7 @@ O plugin pode ser instalado por pacote ou copiado no diretorio persistente do pe
 ```bash
 mkdir -p /root/.hermes/profiles/<perfil>/plugins/ycloud
 cp plugin.yaml /root/.hermes/profiles/<perfil>/plugins/ycloud/
-cp -R src/hermes_ycloud_plugin /root/.hermes/profiles/<perfil>/plugins/ycloud/
+cp -R src/hermes_ycloud_plugin/. /root/.hermes/profiles/<perfil>/plugins/ycloud/
 ```
 
 Depois habilite a plataforma no `config.yaml` do perfil:
