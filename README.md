@@ -1,0 +1,102 @@
+# hermes-ycloud-plugin
+
+Plugin de plataforma para conectar um perfil do Hermes Agent ao WhatsApp oficial por meio da API da YCloud.
+
+## Estado
+
+Versao inicial funcional, com:
+
+- webhook HTTP assinado por `YCloud-Signature`;
+- fila SQLite persistida para nao perder eventos depois de reiniciar o Hermes;
+- deduplicacao por identificador do evento;
+- allowlist de remetentes;
+- mensagens de texto, imagem, video, audio e documento recebidas;
+- upload e envio de respostas de texto e midia pela API YCloud;
+- suporte ao envio avulso do Hermes;
+- isolamento opcional por perfil Hermes.
+
+Nao existe credencial, payload real ou segredo de webhook neste repositorio.
+
+## Requisitos
+
+- Hermes Agent com suporte a plugins de plataforma;
+- Python 3.10 ou superior;
+- `aiohttp` e `httpx`;
+- endpoint publico HTTPS apontando para a porta do webhook;
+- um endpoint de webhook YCloud inscrito em `whatsapp.inbound_message.received`;
+- uma chave da API YCloud e o segredo devolvido ao criar o webhook.
+
+## Variaveis do perfil
+
+Obrigatorias no `.env` do perfil:
+
+```env
+YCLOUD_API_KEY=chave_mantida_apenas_no_ambiente
+YCLOUD_BUSINESS_PHONE=5511999999999
+YCLOUD_WEBHOOK_SECRET=segredo_mantido_apenas_no_ambiente
+```
+
+Configuracao recomendada para producao:
+
+```env
+YCLOUD_WEBHOOK_HOST=0.0.0.0
+YCLOUD_WEBHOOK_PORT=8090
+YCLOUD_WEBHOOK_PATH=/ycloud/webhook
+YCLOUD_ALLOWED_NUMBERS=5511888888888
+YCLOUD_HOME_NUMBER=5511888888888
+YCLOUD_HERMES_PROFILE=atendenteagilcontabil-ycloud
+YCLOUD_STATE_PATH=/opt/data/profiles/atendenteagilcontabil-ycloud/runtime/ycloud_eventos.sqlite3
+YCLOUD_MEDIA_PATH=/opt/data/profiles/atendenteagilcontabil-ycloud/runtime/ycloud-media
+```
+
+O numero empresarial deve ser o numero conectado na conta YCloud, em formato E.164 sem espacos. Os valores acima sao exemplos de configuracao; confirme o numero empresarial e o segredo antes de ativar.
+
+## Instalacao em um perfil
+
+O plugin pode ser instalado por pacote ou copiado no diretorio persistente do perfil:
+
+```bash
+mkdir -p /root/.hermes/profiles/<perfil>/plugins/ycloud
+cp plugin.yaml /root/.hermes/profiles/<perfil>/plugins/ycloud/
+cp -R src/hermes_ycloud_plugin /root/.hermes/profiles/<perfil>/plugins/ycloud/
+```
+
+Depois habilite a plataforma no `config.yaml` do perfil:
+
+```yaml
+plugins:
+  enabled:
+    - ycloud
+platforms:
+  ycloud:
+    enabled: true
+    extra:
+      webhook_host: 0.0.0.0
+      webhook_port: 8090
+      webhook_path: /ycloud/webhook
+```
+
+O `.env` deve ficar fora do Git. O Caddy precisa encaminhar um dominio HTTPS para `hermes-aplicacao:8090` e o caminho configurado. Nao exponha a porta diretamente na internet sem TLS.
+
+## Eventos tratados
+
+O agente reage somente a `whatsapp.inbound_message.received`. Eventos `whatsapp.message.updated`, `whatsapp.smb.history` e `whatsapp.smb.message.echoes` sao persistidos e finalizados sem iniciar uma nova conversa, evitando loops de resposta durante a coexistencia.
+
+O webhook responde rapidamente depois de persistir o evento. O trabalhador local processa a fila, baixa midias com `X-API-Key` e entrega o evento ao gateway Hermes. Falhas temporarias sao reprogramadas; falhas persistentes ficam marcadas como `falho` no SQLite para investigacao.
+
+## Testes
+
+No Windows PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[teste]"
+.\.venv\Scripts\python.exe -m pytest
+```
+
+## Referencias oficiais
+
+- Hermes: guia para adicionar adaptadores de plataforma;
+- YCloud: autenticacao por `X-API-Key`;
+- YCloud: guia de webhooks e assinatura HMAC;
+- YCloud: eventos de entrada e envio de mensagens WhatsApp.

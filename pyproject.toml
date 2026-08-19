@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hermes-ycloud-plugin"
+version = "0.1.0"
+description = "Adaptador do Hermes Agent para WhatsApp oficial pela API YCloud"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "billbarsch" }]
+dependencies = ["aiohttp>=3.9", "httpx>=0.24"]
+keywords = ["hermes-agent", "ycloud", "whatsapp", "gateway", "plugin"]
+
+[project.optional-dependencies]
+teste = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.entry-points."hermes_agent.plugins"]
+ycloud = "hermes_ycloud_plugin"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hermes_ycloud_plugin"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
