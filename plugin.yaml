@@ -4,24 +4,9 @@ description: Adaptador de plataforma do Hermes para a API oficial WhatsApp da YC
 author: billbarsch
 kind: platform
 requires_env:
-  - name: YCLOUD_API_KEY
-    description: Chave da API YCloud
-    prompt: Chave da API YCloud
-    password: true
-  - name: YCLOUD_BUSINESS_PHONE
-    description: Numero empresarial YCloud em formato E.164
-    prompt: Numero empresarial
-    password: false
-  - name: YCLOUD_WEBHOOK_SECRET
-    description: Segredo devolvido pela YCloud ao criar o webhook
-    prompt: Segredo do webhook YCloud
-    password: true
+  - YCLOUD_API_KEY
+  - YCLOUD_BUSINESS_PHONE
+  - YCLOUD_WEBHOOK_SECRET
 optional_env:
-  - name: YCLOUD_ALLOWED_NUMBERS
-    description: Numeros autorizados separados por virgula
-    prompt: Numeros autorizados
-    password: false
-  - name: YCLOUD_HOME_NUMBER
-    description: Numero usado como canal inicial para entregas agendadas
-    prompt: Numero inicial
-    password: false
+  - YCLOUD_ALLOWED_NUMBERS
+  - YCLOUD_HOME_NUMBER
