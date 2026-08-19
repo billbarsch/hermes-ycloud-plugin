@@ -32,7 +32,7 @@ Obrigatorias no `.env` do perfil:
 
 ```env
 YCLOUD_API_KEY=chave_mantida_apenas_no_ambiente
-YCLOUD_BUSINESS_PHONE=5511999999999
+YCLOUD_BUSINESS_PHONE=+5511999999999
 YCLOUD_WEBHOOK_SECRET=segredo_mantido_apenas_no_ambiente
 ```
 
@@ -42,14 +42,14 @@ Configuracao recomendada para producao:
 YCLOUD_WEBHOOK_HOST=0.0.0.0
 YCLOUD_WEBHOOK_PORT=8090
 YCLOUD_WEBHOOK_PATH=/ycloud/webhook
-YCLOUD_ALLOWED_NUMBERS=5511888888888
-YCLOUD_HOME_NUMBER=5511888888888
+YCLOUD_ALLOWED_NUMBERS=+5511888888888
+YCLOUD_HOME_NUMBER=+5511888888888
 YCLOUD_HERMES_PROFILE=atendenteagilcontabil-ycloud
 YCLOUD_STATE_PATH=/opt/data/profiles/atendenteagilcontabil-ycloud/runtime/ycloud_eventos.sqlite3
 YCLOUD_MEDIA_PATH=/opt/data/profiles/atendenteagilcontabil-ycloud/runtime/ycloud-media
 ```
 
-O numero empresarial deve ser o numero conectado na conta YCloud, em formato E.164 sem espacos. Os valores acima sao exemplos de configuracao; confirme o numero empresarial e o segredo antes de ativar.
+O numero empresarial deve ser o numero conectado na conta YCloud, em formato E.164 com o sinal `+` e sem espacos. Os valores acima sao exemplos de configuracao; confirme o numero empresarial e o segredo antes de ativar.
 
 ## Instalacao em um perfil
 

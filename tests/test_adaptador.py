@@ -44,8 +44,8 @@ def test_payload_de_texto_contem_numero_e_resposta():
     adaptador = AdaptadorYCloud(configuracao)
     payload = adaptador._payload_texto("5511999999999", "Ola", "wamid.original")
 
-    assert payload["from"] == "556334124546"
-    assert payload["to"] == "5511999999999"
+    assert payload["from"] == "+556334124546"
+    assert payload["to"] == "+5511999999999"
     assert payload["context"]["message_id"] == "wamid.original"
 
 

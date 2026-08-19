@@ -211,7 +211,7 @@ def _segredo_webhook(extra: Optional[Dict[str, Any]] = None) -> str:
 
 def _numero_empresarial(extra: Optional[Dict[str, Any]] = None) -> str:
     extra = extra or {}
-    return normalizar_numero(str(extra.get("business_phone") or _ambiente("YCLOUD_BUSINESS_PHONE")))
+    return normalizar_numero_e164(str(extra.get("business_phone") or _ambiente("YCLOUD_BUSINESS_PHONE")))
 
 
 def _url_base(extra: Optional[Dict[str, Any]] = None) -> str:
@@ -253,6 +253,15 @@ def normalizar_numero(valor: Any) -> str:
         return texto
     numeros = re.sub(r"\D", "", texto)
     return numeros or texto
+
+
+def normalizar_numero_e164(valor: Any) -> str:
+    """Normalize um telefone WhatsApp preservando o sinal de mais do E.164."""
+    texto = str(valor or "").strip()
+    if not texto or "@" in texto:
+        return texto
+    numero = normalizar_numero(texto)
+    return f"+{numero}" if numero and not numero.startswith("+") else numero
 
 
 def verificar_assinatura(segredo: str, corpo: bytes, cabecalho: str, agora: Optional[int] = None) -> bool:
@@ -639,12 +648,12 @@ class AdaptadorYCloud(BasePlatformAdapter):
 
     def _destino(self, chat_id: str, metadata: Optional[Dict[str, Any]]) -> str:
         valor = str((metadata or {}).get("numero") or chat_id or "").strip()
-        return valor if "@" in valor else normalizar_numero(valor)
+        return valor if "@" in valor else normalizar_numero_e164(valor)
 
     def _payload_texto(self, destino: str, texto: str, resposta: Optional[str]) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "from": self._numero_empresarial,
-            "to": destino,
+            "to": destino if "@" in destino else normalizar_numero_e164(destino),
             "type": "text",
             "text": {"body": str(texto or "")[:TAMANHO_MAXIMO_TEXTO]},
         }
@@ -749,7 +758,7 @@ async def _envio_avulso(configuracao: PlatformConfig, chat_id: str, mensagem: st
         return {"error": "httpx nao instalado"}
     chave = _chave_api(getattr(configuracao, "extra", {}) or {})
     numero_empresarial = _numero_empresarial(getattr(configuracao, "extra", {}) or {})
-    destino = normalizar_numero(chat_id or _ambiente("YCLOUD_HOME_NUMBER"))
+    destino = normalizar_numero_e164(chat_id or _ambiente("YCLOUD_HOME_NUMBER"))
     if not chave or not numero_empresarial or not destino:
         return {"error": "configuracao YCloud incompleta"}
     if media_files:
