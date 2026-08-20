@@ -17,7 +17,10 @@ import math
 import mimetypes
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import time
 import uuid
 from collections import OrderedDict
@@ -165,6 +168,9 @@ TERMOS_STATUS_INTERNO = (
     "gateway shutting down",
     "interrupting current task",
 )
+FORMATOS_AUDIO_YCLOUD = frozenset({"audio/aac", "audio/amr", "audio/mp4", "audio/mpeg", "audio/ogg"})
+FORMATOS_IMAGEM_YCLOUD = frozenset({"image/jpeg", "image/png"})
+FORMATOS_VIDEO_YCLOUD = frozenset({"video/mp4", "video/3gpp"})
 
 
 def _ambiente(nome: str, padrao: str = "") -> str:
@@ -178,6 +184,61 @@ def _ambiente(nome: str, padrao: str = "") -> str:
     except Exception:
         pass
     return os.getenv(nome, padrao).strip()
+
+
+def _tipo_midia_por_mime(mime: str) -> str:
+    normalizado = str(mime or "").split(";", 1)[0].strip().lower()
+    if normalizado.startswith("image/"):
+        return "image"
+    if normalizado.startswith("video/"):
+        return "video"
+    if normalizado.startswith("audio/"):
+        return "audio"
+    return "document"
+
+
+def _preparar_midia_ycloud(caminho: Path, nome: str, tipo: str, diretorio_temporario: str) -> Tuple[Path, str, str]:
+    """Converta formatos que a API do YCloud não aceita como mídia nativa."""
+    mime = (mimetypes.guess_type(nome)[0] or mimetypes.guess_type(caminho.name)[0] or "application/octet-stream").lower()
+    mime = mime.split(";", 1)[0].strip()
+    formatos_aceitos = {
+        "audio": FORMATOS_AUDIO_YCLOUD,
+        "image": FORMATOS_IMAGEM_YCLOUD,
+        "video": FORMATOS_VIDEO_YCLOUD,
+    }.get(tipo)
+    if formatos_aceitos is None or mime in formatos_aceitos:
+        return caminho, nome, mime
+
+    executavel = shutil.which("ffmpeg")
+    if not executavel:
+        raise RuntimeError(f"ffmpeg é necessário para converter mídia YCloud: {nome}")
+
+    extensao = {"audio": ".ogg", "image": ".png", "video": ".mp4"}[tipo]
+    nome_convertido = f"{Path(nome).stem}{extensao}"
+    destino = Path(diretorio_temporario) / f"{uuid.uuid4().hex}{extensao}"
+    if tipo == "audio":
+        argumentos = ["-y", "-i", str(caminho), "-vn", "-ar", "48000", "-ac", "1", "-c:a", "libopus", str(destino)]
+        mime_convertido = "audio/ogg"
+    elif tipo == "video":
+        argumentos = ["-y", "-i", str(caminho), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "faststart", str(destino)]
+        mime_convertido = "video/mp4"
+    else:
+        argumentos = ["-y", "-i", str(caminho), "-frames:v", "1", str(destino)]
+        mime_convertido = "image/png"
+
+    try:
+        subprocess.run(
+            [executavel, *argumentos],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=90,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"não foi possível converter mídia YCloud: {nome}") from exc
+    if not destino.is_file() or destino.stat().st_size == 0:
+        raise RuntimeError(f"a conversão de mídia YCloud não gerou arquivo: {nome}")
+    return destino, nome_convertido, mime_convertido
 
 
 def _verdadeiro(valor: Any) -> bool:
@@ -817,38 +878,46 @@ class AdaptadorYCloud(BasePlatformAdapter):
         arquivo = Path(caminho)
         if not arquivo.is_file():
             return SendResult(success=False, error=f"arquivo de midia nao encontrado: {caminho}")
-        nome_arquivo = nome or arquivo.name
-        mime = mimetypes.guess_type(nome_arquivo)[0] or "application/octet-stream"
         try:
-            upload = await self._http.post(
-                f"{self._url_base}{CAMINHO_UPLOAD_MIDIA.format(numero=self._numero_empresarial)}",
-                files={"file": (nome_arquivo, arquivo.read_bytes(), mime)},
-                headers=_cabecalhos(self._chave),
-            )
-            dados_upload = upload.json() if upload.content else {}
-            if upload.status_code >= 300:
-                return SendResult(success=False, error=f"upload YCloud HTTP {upload.status_code}: {upload.text[:300]}", raw_response=dados_upload, retryable=upload.status_code >= 500)
-            media_id = _extrair_id_resposta(dados_upload)
-            if not media_id:
-                return SendResult(success=False, error="upload YCloud nao retornou id de midia", raw_response=dados_upload)
-            tipo = tipo_forcado or ("image" if mime.startswith("image/") else "video" if mime.startswith("video/") else "audio" if mime.startswith("audio/") else "document")
-            campo: Dict[str, Any] = {"id": media_id}
-            if legenda and tipo in {"image", "video", "document"}:
-                campo["caption"] = legenda[:TAMANHO_MAXIMO_TEXTO]
-            if tipo == "document":
-                campo["filename"] = nome_arquivo
-            envio = {"from": self._numero_empresarial, "to": destino, "type": tipo, tipo: campo}
-            if resposta:
-                envio["context"] = {"message_id": str(resposta)}
-            resposta_http = await self._http.post(
-                f"{self._url_base}{CAMINHO_ENVIO_DIRETO}",
-                json=envio,
-                headers={**_cabecalhos(self._chave), "Content-Type": "application/json"},
-            )
-            dados_envio = resposta_http.json() if resposta_http.content else {}
-            if resposta_http.status_code >= 300:
-                return SendResult(success=False, error=f"envio YCloud HTTP {resposta_http.status_code}: {resposta_http.text[:300]}", raw_response=dados_envio, retryable=resposta_http.status_code >= 500)
-            return SendResult(success=True, message_id=_extrair_id_resposta(dados_envio), raw_response=dados_envio)
+            nome_arquivo = nome or arquivo.name
+            mime_original = mimetypes.guess_type(nome_arquivo)[0] or mimetypes.guess_type(arquivo.name)[0] or "application/octet-stream"
+            tipo = tipo_forcado or _tipo_midia_por_mime(mime_original)
+            with tempfile.TemporaryDirectory(prefix="hermes-ycloud-") as diretorio_temporario:
+                arquivo_envio, nome_envio, mime = await asyncio.to_thread(
+                    _preparar_midia_ycloud,
+                    arquivo,
+                    nome_arquivo,
+                    tipo,
+                    diretorio_temporario,
+                )
+                upload = await self._http.post(
+                    f"{self._url_base}{CAMINHO_UPLOAD_MIDIA.format(numero=self._numero_empresarial)}",
+                    files={"file": (nome_envio, arquivo_envio.read_bytes(), mime)},
+                    headers=_cabecalhos(self._chave),
+                )
+                dados_upload = upload.json() if upload.content else {}
+                if upload.status_code >= 300:
+                    return SendResult(success=False, error=f"upload YCloud HTTP {upload.status_code}: {upload.text[:300]}", raw_response=dados_upload, retryable=upload.status_code >= 500)
+                media_id = _extrair_id_resposta(dados_upload)
+                if not media_id:
+                    return SendResult(success=False, error="upload YCloud nao retornou id de midia", raw_response=dados_upload)
+                campo: Dict[str, Any] = {"id": media_id}
+                if legenda and tipo in {"image", "video", "document"}:
+                    campo["caption"] = legenda[:TAMANHO_MAXIMO_TEXTO]
+                if tipo == "document":
+                    campo["filename"] = nome_envio
+                envio = {"from": self._numero_empresarial, "to": destino, "type": tipo, tipo: campo}
+                if resposta:
+                    envio["context"] = {"message_id": str(resposta)}
+                resposta_http = await self._http.post(
+                    f"{self._url_base}{CAMINHO_ENVIO_DIRETO}",
+                    json=envio,
+                    headers={**_cabecalhos(self._chave), "Content-Type": "application/json"},
+                )
+                dados_envio = resposta_http.json() if resposta_http.content else {}
+                if resposta_http.status_code >= 300:
+                    return SendResult(success=False, error=f"envio YCloud HTTP {resposta_http.status_code}: {resposta_http.text[:300]}", raw_response=dados_envio, retryable=resposta_http.status_code >= 500)
+                return SendResult(success=True, message_id=_extrair_id_resposta(dados_envio), raw_response=dados_envio)
         except Exception as exc:
             logger.error("[ycloud] erro ao enviar midia: %s", exc)
             return SendResult(success=False, error=str(exc), retryable=True)

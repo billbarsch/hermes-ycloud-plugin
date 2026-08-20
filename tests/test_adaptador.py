@@ -2,7 +2,11 @@ import asyncio
 import hashlib
 import hmac
 import json
+import tempfile
 import time
+from pathlib import Path
+
+import hermes_ycloud_plugin.adaptador as modulo_adaptador
 
 from hermes_ycloud_plugin.adaptador import (
     PlatformConfig,
@@ -147,3 +151,83 @@ def test_eventos_agrupando_voltam_para_fila_apos_reinicio(tmp_path):
 
     segundo = AdaptadorYCloud(configuracao)
     assert segundo._proximo_evento()[0] == "evento-1"
+
+
+class _RespostaHttpFalsa:
+    def __init__(self, dados, status_code=200):
+        self._dados = dados
+        self.status_code = status_code
+        self.content = json.dumps(dados).encode("utf-8")
+        self.text = json.dumps(dados)
+
+    def json(self):
+        return self._dados
+
+
+class _ClienteHttpFalso:
+    def __init__(self):
+        self.requisicoes = []
+
+    async def post(self, url, *, files=None, json=None, headers=None):
+        self.requisicoes.append({"url": url, "files": files, "json": json, "headers": headers})
+        if files:
+            return _RespostaHttpFalsa({"id": "media-1"})
+        return _RespostaHttpFalsa({"messageId": "mensagem-1"})
+
+    async def aclose(self):
+        return None
+
+
+def test_envia_texto_e_tipos_de_midia_nativos_ycloud(tmp_path):
+    async def executar():
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        cliente = _ClienteHttpFalso()
+        adaptador._http = cliente
+        (tmp_path / "boleto.pdf").write_bytes(b"%PDF")
+        (tmp_path / "imagem.png").write_bytes(b"PNG")
+        (tmp_path / "video.mp4").write_bytes(b"MP4")
+        (tmp_path / "audio.ogg").write_bytes(b"OGG")
+
+        assert (await adaptador.enviar_texto("5511999999999", "Ola")).success
+        assert (await adaptador.send_document("5511999999999", str(tmp_path / "boleto.pdf"))).success
+        assert (await adaptador.send_image_file("5511999999999", str(tmp_path / "imagem.png"))).success
+        assert (await adaptador.send_video("5511999999999", str(tmp_path / "video.mp4"))).success
+        assert (await adaptador.send_voice("5511999999999", str(tmp_path / "audio.ogg"))).success
+
+        envios = [requisicao["json"] for requisicao in cliente.requisicoes if requisicao["json"]]
+        assert [envio["type"] for envio in envios] == ["text", "document", "image", "video", "audio"]
+        assert len([requisicao for requisicao in cliente.requisicoes if requisicao["files"]]) == 4
+        await adaptador.desconectar()
+
+    asyncio.run(executar())
+
+
+def test_converte_audio_incompativel_para_formato_ycloud(monkeypatch, tmp_path):
+    arquivo = tmp_path / "gravacao.webm"
+    arquivo.write_bytes(b"WEBM")
+
+    monkeypatch.setattr(modulo_adaptador.shutil, "which", lambda nome: "/usr/bin/ffmpeg" if nome == "ffmpeg" else None)
+
+    def executar_ffmpeg(comando, **kwargs):
+        del kwargs
+        Path(comando[-1]).write_bytes(b"OGG")
+
+    monkeypatch.setattr(modulo_adaptador.subprocess, "run", executar_ffmpeg)
+
+    with tempfile.TemporaryDirectory() as diretorio:
+        caminho, nome, mime = modulo_adaptador._preparar_midia_ycloud(
+            arquivo,
+            arquivo.name,
+            "audio",
+            diretorio,
+        )
+
+        assert caminho.is_file()
+        assert nome.endswith(".ogg")
+        assert mime == "audio/ogg"

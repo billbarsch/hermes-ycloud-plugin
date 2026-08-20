@@ -97,6 +97,13 @@ entram nessa espera e seguem imediatamente. Os valores podem ser alterados no
 `YCLOUD_TEXT_BATCH_DELAY_SECONDS`, `YCLOUD_TEXT_BATCH_SPLIT_DELAY_SECONDS` e
 `YCLOUD_TEXT_BATCH_LONG_THRESHOLD`.
 
+No envio, o plugin usa os tipos nativos `text`, `image`, `video`, `audio` e
+`document` da YCloud. Imagens fora de JPEG/PNG, videos fora de MP4/3GPP e
+audios fora de AAC/AMR/MP4/MP3/OGG sao convertidos temporariamente com
+`ffmpeg`; o arquivo original do perfil nao e alterado. Isso evita que um
+arquivo produzido por uma ferramenta do Hermes seja enviado com um formato
+que a API aceite como upload, mas recuse como mensagem WhatsApp.
+
 ## Testes
 
 No Windows PowerShell:
