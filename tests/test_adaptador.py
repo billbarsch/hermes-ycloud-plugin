@@ -106,6 +106,27 @@ def test_agrupa_textos_e_reinicia_janela_antes_de_entregar(tmp_path):
     asyncio.run(executar())
 
 
+def test_reconexao_reaproveita_webhook_ja_aberto(tmp_path, monkeypatch):
+    async def executar():
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        adaptador._servidor = object()
+        adaptador._site = object()
+        conectado = []
+        adaptador._mark_connected = lambda: conectado.append(True)
+        monkeypatch.setattr(modulo_adaptador, "_perfil_permitido", lambda: True)
+
+        assert await adaptador.conectar(is_reconnect=True) is True
+        assert conectado == [True]
+
+    asyncio.run(executar())
+
+
 def test_midia_nao_entra_no_agrupamento(tmp_path):
     async def executar():
         configuracao = PlatformConfig(extra={

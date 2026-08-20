@@ -559,21 +559,40 @@ class AdaptadorYCloud(BasePlatformAdapter):
             banco.commit()
 
     async def conectar(self, *, is_reconnect: bool = False) -> bool:
-        del is_reconnect
         if not HTTPX_DISPONIVEL or not AIOHTTP_DISPONIVEL:
             logger.warning("[ycloud] dependencias HTTP ausentes")
             return False
         if not _perfil_permitido() or not self._chave or not self._numero_empresarial or not self._segredo:
             logger.warning("[ycloud] configuracao incompleta ou perfil nao autorizado")
             return False
+
+        # O gateway pode chamar connect novamente durante uma reconexao.
+        # O webhook pertence ao processo do perfil e nao deve ser aberto de
+        # novo enquanto a instancia anterior ainda esta atendendo.
+        if self._servidor is not None and self._site is not None:
+            self._mark_connected()
+            logger.debug("[ycloud] webhook ja estava ativo; reconexao reaproveitada (is_reconnect=%s)", is_reconnect)
+            return True
+
         self._http = httpx.AsyncClient(timeout=httpx.Timeout(60.0))
-        aplicacao = web.Application(client_max_size=LIMITE_CORPO_WEBHOOK)
-        aplicacao.router.add_get(self._caminho_webhook, self._rota_saude)
-        aplicacao.router.add_post(self._caminho_webhook, self._rota_webhook)
-        self._servidor = web.AppRunner(aplicacao, access_log=None)
-        await self._servidor.setup()
-        self._site = web.TCPSite(self._servidor, self._host_webhook, self._porta_webhook)
-        await self._site.start()
+        try:
+            aplicacao = web.Application(client_max_size=LIMITE_CORPO_WEBHOOK)
+            aplicacao.router.add_get(self._caminho_webhook, self._rota_saude)
+            aplicacao.router.add_post(self._caminho_webhook, self._rota_webhook)
+            self._servidor = web.AppRunner(aplicacao, access_log=None)
+            await self._servidor.setup()
+            self._site = web.TCPSite(self._servidor, self._host_webhook, self._porta_webhook)
+            await self._site.start()
+        except Exception:
+            if self._servidor is not None:
+                await self._servidor.cleanup()
+            self._servidor = None
+            self._site = None
+            if self._http is not None:
+                await self._http.aclose()
+            self._http = None
+            raise
+
         self._tarefa_fila = asyncio.create_task(self._processar_fila())
         self._mark_connected()
         logger.info("[ycloud] conectado: webhook=%s:%s%s numero=%s", self._host_webhook, self._porta_webhook, self._caminho_webhook, self._numero_empresarial[-4:])
