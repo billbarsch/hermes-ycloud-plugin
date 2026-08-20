@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import logging
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
@@ -101,6 +102,35 @@ def test_webhook_registra_id_e_tipo_do_evento(caplog, monkeypatch, tmp_path):
     assert "evento-ycloud-1" in caplog.text
     assert "whatsapp.inbound_message.received" in caplog.text
     assert "duplicado=False" in caplog.text
+
+
+def test_limpa_eventos_finais_com_mais_de_noventa_dias_ao_receber_novo(tmp_path):
+    configuracao = PlatformConfig(extra={
+        "api_key": "teste",
+        "business_phone": "+556334124546",
+        "webhook_secret": "teste",
+        "state_path": str(tmp_path / "eventos.sqlite3"),
+    })
+    adaptador = AdaptadorYCloud(configuracao)
+    data_antiga = time.time() - ((modulo_adaptador.PRAZO_RETENCAO_EVENTOS_DIAS + 1) * 24 * 60 * 60)
+
+    with sqlite3.connect(tmp_path / "eventos.sqlite3") as banco:
+        banco.executemany(
+            "INSERT INTO eventos_webhook(id,carga,estado,criado_em) VALUES(?,?,?,?)",
+            [
+                ("processado-antigo", '{"id":"processado-antigo"}', "processado", data_antiga),
+                ("falho-antigo", '{"id":"falho-antigo"}', "falho", data_antiga),
+                ("pendente-antigo", '{"id":"pendente-antigo"}', "pendente", data_antiga),
+            ],
+        )
+        banco.commit()
+
+    adaptador._enfileirar_evento("evento-novo", {"id": "evento-novo"})
+
+    with sqlite3.connect(tmp_path / "eventos.sqlite3") as banco:
+        ids = {linha[0] for linha in banco.execute("SELECT id FROM eventos_webhook")}
+
+    assert ids == {"pendente-antigo", "evento-novo"}
 
 
 def test_agrupa_textos_e_reinicia_janela_antes_de_entregar(tmp_path):

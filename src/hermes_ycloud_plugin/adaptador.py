@@ -159,6 +159,7 @@ JANELA_ASSINATURA_SEGUNDOS = 5 * 60
 ATRASO_RETRY_SEGUNDOS = (5, 30, 300, 1800, 3600)
 MAXIMO_FILA_TENTATIVAS = 10
 MAXIMO_NOMES_VISTOS = 10000
+PRAZO_RETENCAO_EVENTOS_DIAS = 90
 ATRASO_AGRUPAMENTO_TEXTO_PADRAO_SEGUNDOS = 10.0
 ATRASO_AGRUPAMENTO_TEXTO_LONGO_PADRAO_SEGUNDOS = 15.0
 LIMITE_TEXTO_LONGO_AGRUPAMENTO = 1024
@@ -529,12 +530,22 @@ class AdaptadorYCloud(BasePlatformAdapter):
             banco.commit()
 
     def _enfileirar_evento(self, identificador: str, carga: Dict[str, Any]) -> bool:
+        limite_retencao = time.time() - (PRAZO_RETENCAO_EVENTOS_DIAS * 24 * 60 * 60)
         with sqlite3.connect(self._caminho_estado) as banco:
             cursor = banco.execute(
                 "INSERT OR IGNORE INTO eventos_webhook(id,carga,criado_em) VALUES(?,?,?)",
                 (identificador, json.dumps(carga, ensure_ascii=False), time.time()),
             )
+            removidos = banco.execute(
+                """
+                DELETE FROM eventos_webhook
+                WHERE criado_em < ? AND estado IN ('processado', 'falho')
+                """,
+                (limite_retencao,),
+            ).rowcount
             banco.commit()
+            if removidos:
+                logger.info("[ycloud] eventos antigos removidos: quantidade=%s", removidos)
             return cursor.rowcount > 0
 
     def _proximo_evento(self) -> Optional[Tuple[str, Dict[str, Any], int]]:

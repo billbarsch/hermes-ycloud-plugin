@@ -88,6 +88,10 @@ O agente reage somente a `whatsapp.inbound_message.received`. Eventos `whatsapp.
 
 O webhook responde rapidamente depois de persistir o evento. O trabalhador local processa a fila, baixa midias com `X-API-Key` e entrega o evento ao gateway Hermes. Falhas temporarias sao reprogramadas; falhas persistentes ficam marcadas como `falho` no SQLite para investigacao.
 
+Na entrada de cada novo evento, o plugin remove do SQLite somente registros
+terminais (`processado` ou `falho`) com mais de 90 dias. Eventos pendentes ou em
+processamento nao sao removidos, evitando perda de mensagens ainda nao tratadas.
+
 Mensagens de texto consecutivas da mesma conversa aguardam dez segundos depois da
 ultima mensagem antes de serem entregues juntas ao Hermes. Textos com pelo menos
 1.024 caracteres usam quinze segundos. Imagens, audios, videos e documentos nao
