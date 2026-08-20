@@ -679,11 +679,18 @@ class AdaptadorYCloud(BasePlatformAdapter):
         identificador = str(carga.get("id") or "").strip()
         if not identificador:
             return web.json_response({"erro": "evento sem id"}, status=400)
+        tipo_evento = str(carga.get("type") or "").strip()
         try:
             novo = self._enfileirar_evento(identificador, carga)
         except Exception:
             logger.exception("[ycloud] falha ao persistir evento %s", identificador)
             return web.json_response({"erro": "fila indisponivel"}, status=503)
+        logger.info(
+            "[ycloud] evento recebido: id=%s tipo=%s duplicado=%s",
+            identificador,
+            tipo_evento or "desconhecido",
+            not novo,
+        )
         return web.json_response({"recebido": True, "duplicado": not novo})
 
     async def _processar_fila(self) -> None:

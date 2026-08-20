@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import tempfile
 import time
 from pathlib import Path
@@ -66,6 +67,40 @@ def test_evento_de_status_nao_e_entrada_de_usuario(tmp_path):
     adaptador = AdaptadorYCloud(configuracao)
     assert adaptador._enfileirar_evento("status-1", {"id": "status-1", "type": "whatsapp.message.updated"})
     assert adaptador._proximo_evento()[0] == "status-1"
+
+
+def test_webhook_registra_id_e_tipo_do_evento(caplog, monkeypatch, tmp_path):
+    class RequisicaoWebhookFalsa:
+        headers = {"YCloud-Signature": "assinatura-valida"}
+
+        async def read(self):
+            return json.dumps({
+                "id": "evento-ycloud-1",
+                "type": "whatsapp.inbound_message.received",
+            }).encode("utf-8")
+
+    async def executar():
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        monkeypatch.setattr(modulo_adaptador, "verificar_assinatura", lambda *args, **kwargs: True)
+
+        resposta = await adaptador._rota_webhook(RequisicaoWebhookFalsa())
+
+        assert resposta.status == 200
+        assert adaptador._proximo_evento()[0] == "evento-ycloud-1"
+        await adaptador.desconectar()
+
+    caplog.set_level(logging.INFO, logger=modulo_adaptador.logger.name)
+    asyncio.run(executar())
+
+    assert "evento-ycloud-1" in caplog.text
+    assert "whatsapp.inbound_message.received" in caplog.text
+    assert "duplicado=False" in caplog.text
 
 
 def test_agrupa_textos_e_reinicia_janela_antes_de_entregar(tmp_path):
