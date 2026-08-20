@@ -9,6 +9,7 @@ ja receberam HTTP 200.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import hmac
 import json
@@ -585,6 +586,25 @@ class AdaptadorYCloud(BasePlatformAdapter):
                 await self._servidor.setup()
                 self._site = web.TCPSite(self._servidor, self._host_webhook, self._porta_webhook)
                 await self._site.start()
+            except OSError as exc:
+                if exc.errno == errno.EADDRINUSE and await self._webhook_existente():
+                    servidor_falho = self._servidor
+                    self._servidor = None
+                    self._site = None
+                    if servidor_falho is not None:
+                        await servidor_falho.cleanup()
+                    self._tarefa_fila = asyncio.create_task(self._processar_fila())
+                    self._mark_connected()
+                    logger.warning("[ycloud] webhook ja estava ativo; listener existente reutilizado")
+                    return True
+                if self._servidor is not None:
+                    await self._servidor.cleanup()
+                self._servidor = None
+                self._site = None
+                if self._http is not None:
+                    await self._http.aclose()
+                self._http = None
+                raise
             except Exception:
                 if self._servidor is not None:
                     await self._servidor.cleanup()
@@ -599,6 +619,22 @@ class AdaptadorYCloud(BasePlatformAdapter):
             self._mark_connected()
             logger.info("[ycloud] conectado: webhook=%s:%s%s numero=%s", self._host_webhook, self._porta_webhook, self._caminho_webhook, self._numero_empresarial[-4:])
             return True
+
+    async def _webhook_existente(self) -> bool:
+        """Confirme se a porta ocupada pertence a outro listener YCloud."""
+        if self._http is None:
+            return False
+        try:
+            resposta = await self._http.get(
+                f"http://127.0.0.1:{self._porta_webhook}{self._caminho_webhook}",
+                timeout=5.0,
+            )
+            if resposta.status_code >= 300:
+                return False
+            dados = resposta.json()
+            return isinstance(dados, dict) and dados.get("plataforma") == "ycloud"
+        except Exception:
+            return False
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         return await self.conectar(is_reconnect=is_reconnect)
