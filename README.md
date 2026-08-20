@@ -13,6 +13,7 @@ Versao inicial funcional, com:
 - mensagens de texto, imagem, video, audio e documento recebidas;
 - upload e envio de respostas de texto e midia pela API YCloud;
 - suporte ao envio avulso do Hermes;
+- agrupamento de mensagens de texto consecutivas antes do atendimento;
 - isolamento opcional por perfil Hermes.
 
 Nao existe credencial, payload real ou segredo de webhook neste repositorio.
@@ -47,6 +48,9 @@ YCLOUD_HOME_NUMBER=+5511888888888
 YCLOUD_HERMES_PROFILE=atendenteagilcontabil-ycloud
 YCLOUD_STATE_PATH=/opt/data/profiles/atendenteagilcontabil-ycloud/runtime/ycloud_eventos.sqlite3
 YCLOUD_MEDIA_PATH=/opt/data/profiles/atendenteagilcontabil-ycloud/runtime/ycloud-media
+YCLOUD_TEXT_BATCH_DELAY_SECONDS=10
+YCLOUD_TEXT_BATCH_SPLIT_DELAY_SECONDS=15
+YCLOUD_TEXT_BATCH_LONG_THRESHOLD=1024
 ```
 
 O numero empresarial deve ser o numero conectado na conta YCloud, em formato E.164 com o sinal `+` e sem espacos. Os valores acima sao exemplos de configuracao; confirme o numero empresarial e o segredo antes de ativar.
@@ -83,6 +87,15 @@ O `.env` deve ficar fora do Git. O Caddy precisa encaminhar um dominio HTTPS par
 O agente reage somente a `whatsapp.inbound_message.received`. Eventos `whatsapp.message.updated`, `whatsapp.smb.history` e `whatsapp.smb.message.echoes` sao persistidos e finalizados sem iniciar uma nova conversa, evitando loops de resposta durante a coexistencia.
 
 O webhook responde rapidamente depois de persistir o evento. O trabalhador local processa a fila, baixa midias com `X-API-Key` e entrega o evento ao gateway Hermes. Falhas temporarias sao reprogramadas; falhas persistentes ficam marcadas como `falho` no SQLite para investigacao.
+
+Mensagens de texto consecutivas da mesma conversa aguardam dez segundos depois da
+ultima mensagem antes de serem entregues juntas ao Hermes. Textos com pelo menos
+1.024 caracteres usam quinze segundos. Imagens, audios, videos e documentos nao
+entram nessa espera e seguem imediatamente. Os valores podem ser alterados no
+`extra` da plataforma com `text_batch_delay_seconds`,
+`text_batch_split_delay_seconds` e `text_batch_long_threshold`, ou pelas variaveis
+`YCLOUD_TEXT_BATCH_DELAY_SECONDS`, `YCLOUD_TEXT_BATCH_SPLIT_DELAY_SECONDS` e
+`YCLOUD_TEXT_BATCH_LONG_THRESHOLD`.
 
 ## Testes
 

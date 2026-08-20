@@ -155,6 +155,9 @@ JANELA_ASSINATURA_SEGUNDOS = 5 * 60
 ATRASO_RETRY_SEGUNDOS = (5, 30, 300, 1800, 3600)
 MAXIMO_FILA_TENTATIVAS = 10
 MAXIMO_NOMES_VISTOS = 10000
+ATRASO_AGRUPAMENTO_TEXTO_PADRAO_SEGUNDOS = 10.0
+ATRASO_AGRUPAMENTO_TEXTO_LONGO_PADRAO_SEGUNDOS = 15.0
+LIMITE_TEXTO_LONGO_AGRUPAMENTO = 1024
 TERMOS_STATUS_INTERNO = (
     "preflight compression",
     "pre-api compression",
@@ -188,6 +191,15 @@ def _numero_configuracao(extra: Dict[str, Any], chave: str, nome_ambiente: str, 
     except (TypeError, ValueError):
         return padrao
     return numero if numero >= 0 else padrao
+
+
+def _numero_decimal_configuracao(extra: Dict[str, Any], chave: str, nome_ambiente: str, padrao: float) -> float:
+    valor = extra[chave] if chave in extra else _ambiente(nome_ambiente)
+    try:
+        numero = float(valor) if valor not in (None, "") else padrao
+    except (TypeError, ValueError):
+        return padrao
+    return numero if math.isfinite(numero) and numero >= 0 else padrao
 
 
 def _perfil_atual() -> str:
@@ -407,9 +419,30 @@ class AdaptadorYCloud(BasePlatformAdapter):
         self._site: Optional[Any] = None
         self._tarefa_fila: Optional[asyncio.Task] = None
         self._fila_bloqueio = asyncio.Lock()
+        self._agrupamentos_texto: Dict[str, MessageEvent] = {}
+        self._eventos_agrupados: Dict[str, List[Tuple[str, int]]] = {}
+        self._tarefas_agrupamento_texto: Dict[str, asyncio.Task] = {}
         self._filtros_numeros = _lista_filtros(str(extra.get("allowed_numbers") or _ambiente("YCLOUD_ALLOWED_NUMBERS")))
         self._aceitar_todos = bool(extra.get("allow_all_numbers")) or _verdadeiro(_ambiente("YCLOUD_ALLOW_ALL_NUMBERS"))
         self._limite_download = _numero_configuracao(extra, "max_media_bytes", "YCLOUD_MAX_MEDIA_BYTES", LIMITE_DOWNLOAD_MIDIA)
+        self._atraso_agrupamento_texto_segundos = _numero_decimal_configuracao(
+            extra,
+            "text_batch_delay_seconds",
+            "YCLOUD_TEXT_BATCH_DELAY_SECONDS",
+            ATRASO_AGRUPAMENTO_TEXTO_PADRAO_SEGUNDOS,
+        )
+        self._atraso_agrupamento_texto_longo_segundos = _numero_decimal_configuracao(
+            extra,
+            "text_batch_split_delay_seconds",
+            "YCLOUD_TEXT_BATCH_SPLIT_DELAY_SECONDS",
+            ATRASO_AGRUPAMENTO_TEXTO_LONGO_PADRAO_SEGUNDOS,
+        )
+        self._limite_texto_longo_agrupamento = _numero_configuracao(
+            extra,
+            "text_batch_long_threshold",
+            "YCLOUD_TEXT_BATCH_LONG_THRESHOLD",
+            LIMITE_TEXTO_LONGO_AGRUPAMENTO,
+        )
         self._preparar_banco()
 
     def _preparar_banco(self) -> None:
@@ -429,6 +462,7 @@ class AdaptadorYCloud(BasePlatformAdapter):
                 )
                 """
             )
+            banco.execute("UPDATE eventos_webhook SET estado='pendente' WHERE estado='agrupando'")
             banco.commit()
 
     def _enfileirar_evento(self, identificador: str, carga: Dict[str, Any]) -> bool:
@@ -488,6 +522,7 @@ class AdaptadorYCloud(BasePlatformAdapter):
         return await self.conectar(is_reconnect=is_reconnect)
 
     async def desconectar(self) -> None:
+        await self._aguardar_agrupamentos_texto()
         self._running = False
         self._mark_disconnected()
         if self._tarefa_fila:
@@ -543,8 +578,9 @@ class AdaptadorYCloud(BasePlatformAdapter):
                     continue
                 identificador, carga, tentativa = proximo
                 try:
-                    await self._processar_evento(carga)
-                    self._marcar_evento(identificador, True, tentativa)
+                    processado = await self._processar_evento(identificador, carga, tentativa)
+                    if processado:
+                        self._marcar_evento(identificador, True, tentativa)
                 except Exception:
                     logger.exception("[ycloud] falha ao processar evento %s", identificador)
                     self._marcar_evento(identificador, False, tentativa)
@@ -554,20 +590,109 @@ class AdaptadorYCloud(BasePlatformAdapter):
                 logger.exception("[ycloud] erro no trabalhador da fila")
                 await asyncio.sleep(2)
 
-    async def _processar_evento(self, carga: Dict[str, Any]) -> None:
+    async def _processar_evento(self, identificador: str, carga: Dict[str, Any], tentativa: int) -> bool:
         if carga.get("type") != "whatsapp.inbound_message.received":
-            return
+            return True
         mensagem = carga.get("whatsappInboundMessage")
         if not isinstance(mensagem, dict):
-            return
+            return True
         destino = str(mensagem.get("from") or "").strip()
         if not self._numero_permitido(destino):
             logger.info("[ycloud] remetente fora da allowlist: final=%s", normalizar_numero(destino)[-4:])
-            return
+            return True
         evento = await self._criar_evento(carga, mensagem)
         if not evento.text and not evento.media_urls:
-            return
+            return True
+        if self._evento_deve_ser_agrupado(evento):
+            self._enfileirar_evento_texto(identificador, tentativa, evento)
+            return False
         await self.handle_message(evento)
+        return True
+
+    def _evento_deve_ser_agrupado(self, evento: MessageEvent) -> bool:
+        """Agrupe somente texto puro; midias seguem imediatamente."""
+        tipo = getattr(getattr(evento, "message_type", None), "value", getattr(evento, "message_type", ""))
+        return str(tipo).strip().lower() == "text" and not getattr(evento, "media_urls", None)
+
+    def _chave_agrupamento_texto(self, evento: MessageEvent) -> str:
+        origem = getattr(evento, "source", None)
+        return build_session_key(
+            origem,
+            group_sessions_per_user=self.config.extra.get("group_sessions_per_user", True),
+            thread_sessions_per_user=self.config.extra.get("thread_sessions_per_user", False),
+        )
+
+    def _atraso_do_agrupamento_texto(self, chave: str) -> float:
+        evento = self._agrupamentos_texto.get(chave)
+        if evento is None:
+            return self._atraso_agrupamento_texto_segundos
+        if len(getattr(evento, "text", "") or "") >= self._limite_texto_longo_agrupamento:
+            return self._atraso_agrupamento_texto_longo_segundos
+        return self._atraso_agrupamento_texto_segundos
+
+    def _enfileirar_evento_texto(self, identificador: str, tentativa: int, evento: MessageEvent) -> None:
+        """Acumule texto por conversa e reinicie a janela de silencio."""
+        chave = self._chave_agrupamento_texto(evento)
+        existente = self._agrupamentos_texto.get(chave)
+        if existente is None:
+            self._agrupamentos_texto[chave] = evento
+        elif evento.text:
+            existente.text = f"{existente.text}\n{evento.text}" if existente.text else evento.text
+
+        eventos = self._eventos_agrupados.setdefault(chave, [])
+        if not any(item[0] == identificador for item in eventos):
+            eventos.append((identificador, tentativa))
+        self._marcar_evento_agrupando(identificador)
+
+        tarefa_anterior = self._tarefas_agrupamento_texto.get(chave)
+        if tarefa_anterior and not tarefa_anterior.done():
+            tarefa_anterior.cancel()
+        self._tarefas_agrupamento_texto[chave] = asyncio.create_task(
+            self._liberar_agrupamento_texto(chave)
+        )
+
+    def _marcar_evento_agrupando(self, identificador: str) -> None:
+        with sqlite3.connect(self._caminho_estado) as banco:
+            banco.execute("UPDATE eventos_webhook SET estado='agrupando' WHERE id=?", (identificador,))
+            banco.commit()
+
+    def _marcar_eventos_agrupados(self, chave: str, sucesso: bool) -> None:
+        eventos = self._eventos_agrupados.pop(chave, [])
+        if sucesso:
+            with sqlite3.connect(self._caminho_estado) as banco:
+                banco.executemany(
+                    "UPDATE eventos_webhook SET estado='processado',processado_em=? WHERE id=?",
+                    [(time.time(), identificador) for identificador, _ in eventos],
+                )
+                banco.commit()
+            return
+        for identificador, tentativa in eventos:
+            self._marcar_evento(identificador, False, tentativa)
+
+    async def _liberar_agrupamento_texto(self, chave: str) -> None:
+        tarefa_atual = asyncio.current_task()
+        try:
+            await asyncio.sleep(self._atraso_do_agrupamento_texto(chave))
+            evento = self._agrupamentos_texto.pop(chave, None)
+            if evento is None:
+                self._marcar_eventos_agrupados(chave, True)
+                return
+            await self.handle_message(evento)
+            self._marcar_eventos_agrupados(chave, True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("[ycloud] falha ao liberar lote de texto: sessao=%s", chave)
+            self._agrupamentos_texto.pop(chave, None)
+            self._marcar_eventos_agrupados(chave, False)
+        finally:
+            if self._tarefas_agrupamento_texto.get(chave) is tarefa_atual:
+                self._tarefas_agrupamento_texto.pop(chave, None)
+
+    async def _aguardar_agrupamentos_texto(self) -> None:
+        tarefas = list(self._tarefas_agrupamento_texto.values())
+        if tarefas:
+            await asyncio.gather(*tarefas, return_exceptions=True)
 
     def _numero_permitido(self, numero: str) -> bool:
         normalizado = normalizar_numero(numero)
@@ -801,8 +926,8 @@ def registrar(contexto: Any) -> None:
         env_enablement_fn=_ativacao_por_ambiente,
         cron_deliver_env_var="YCLOUD_HOME_NUMBER",
         standalone_sender_fn=_envio_avulso,
-        allowed_users_env="YCLOUD_ALLOWED_NUMBERS",
-        allow_all_env="YCLOUD_ALLOW_ALL_NUMBERS",
+        allowed_users_env="YCLOUD_ALLOWED_USERS",
+        allow_all_env="YCLOUD_ALLOW_ALL_USERS",
         max_message_length=TAMANHO_MAXIMO_TEXTO,
         emoji="💬",
         pii_safe=False,

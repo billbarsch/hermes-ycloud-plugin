@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import json
@@ -8,6 +9,8 @@ from hermes_ycloud_plugin.adaptador import (
     _texto_mensagem,
     _tipo_mensagem,
     AdaptadorYCloud,
+    MessageEvent,
+    MessageType,
     verificar_assinatura,
 )
 
@@ -59,3 +62,88 @@ def test_evento_de_status_nao_e_entrada_de_usuario(tmp_path):
     adaptador = AdaptadorYCloud(configuracao)
     assert adaptador._enfileirar_evento("status-1", {"id": "status-1", "type": "whatsapp.message.updated"})
     assert adaptador._proximo_evento()[0] == "status-1"
+
+
+def test_agrupa_textos_e_reinicia_janela_antes_de_entregar(tmp_path):
+    async def executar():
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+            "text_batch_delay_seconds": 0.04,
+            "text_batch_split_delay_seconds": 0.08,
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        eventos = []
+
+        async def capturar(evento):
+            eventos.append(evento)
+
+        adaptador.handle_message = capturar
+        origem = adaptador.build_source(chat_id="5511999999999", user_id="5511999999999")
+        primeiro = MessageEvent(text="Oi", message_type=MessageType.TEXT, source=origem)
+        segundo = MessageEvent(text="Bom dia", message_type=MessageType.TEXT, source=origem)
+
+        adaptador._enfileirar_evento("evento-1", {"id": "evento-1", "type": "whatsapp.inbound_message.received"})
+        adaptador._enfileirar_evento("evento-2", {"id": "evento-2", "type": "whatsapp.inbound_message.received"})
+        adaptador._enfileirar_evento_texto("evento-1", 0, primeiro)
+        await asyncio.sleep(0.02)
+        adaptador._enfileirar_evento_texto("evento-2", 0, segundo)
+        await asyncio.sleep(0.03)
+        assert eventos == []
+        await asyncio.sleep(0.03)
+
+        assert len(eventos) == 1
+        assert eventos[0].text == "Oi\nBom dia"
+        assert adaptador._proximo_evento() is None
+        await adaptador.desconectar()
+
+    asyncio.run(executar())
+
+
+def test_midia_nao_entra_no_agrupamento(tmp_path):
+    async def executar():
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+            "text_batch_delay_seconds": 10,
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        eventos = []
+
+        async def capturar(evento):
+            eventos.append(evento)
+
+        adaptador.handle_message = capturar
+        origem = adaptador.build_source(chat_id="5511999999999", user_id="5511999999999")
+        evento = MessageEvent(
+            text="Veja a imagem",
+            message_type=MessageType.IMAGE,
+            source=origem,
+            media_urls=["/tmp/imagem.png"],
+        )
+
+        assert not adaptador._evento_deve_ser_agrupado(evento)
+        await adaptador.handle_message(evento)
+        assert eventos == [evento]
+        await adaptador.desconectar()
+
+    asyncio.run(executar())
+
+
+def test_eventos_agrupando_voltam_para_fila_apos_reinicio(tmp_path):
+    configuracao = PlatformConfig(extra={
+        "api_key": "teste",
+        "business_phone": "+556334124546",
+        "webhook_secret": "teste",
+        "state_path": str(tmp_path / "eventos.sqlite3"),
+    })
+    primeiro = AdaptadorYCloud(configuracao)
+    primeiro._enfileirar_evento("evento-1", {"id": "evento-1", "type": "whatsapp.inbound_message.received"})
+    primeiro._marcar_evento_agrupando("evento-1")
+
+    segundo = AdaptadorYCloud(configuracao)
+    assert segundo._proximo_evento()[0] == "evento-1"
