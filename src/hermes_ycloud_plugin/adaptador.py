@@ -478,6 +478,7 @@ class AdaptadorYCloud(BasePlatformAdapter):
         self._http: Optional["httpx.AsyncClient"] = None
         self._servidor: Optional[Any] = None
         self._site: Optional[Any] = None
+        self._bloqueio_conexao = asyncio.Lock()
         self._tarefa_fila: Optional[asyncio.Task] = None
         self._fila_bloqueio = asyncio.Lock()
         self._agrupamentos_texto: Dict[str, MessageEvent] = {}
@@ -566,37 +567,38 @@ class AdaptadorYCloud(BasePlatformAdapter):
             logger.warning("[ycloud] configuracao incompleta ou perfil nao autorizado")
             return False
 
-        # O gateway pode chamar connect novamente durante uma reconexao.
-        # O webhook pertence ao processo do perfil e nao deve ser aberto de
-        # novo enquanto a instancia anterior ainda esta atendendo.
-        if self._servidor is not None and self._site is not None:
+        async with self._bloqueio_conexao:
+            # O gateway pode chamar connect novamente durante uma reconexao.
+            # O webhook pertence ao processo do perfil e nao deve ser aberto de
+            # novo enquanto a instancia anterior ainda esta atendendo.
+            if self._servidor is not None and self._site is not None:
+                self._mark_connected()
+                logger.debug("[ycloud] webhook ja estava ativo; reconexao reaproveitada (is_reconnect=%s)", is_reconnect)
+                return True
+
+            self._http = httpx.AsyncClient(timeout=httpx.Timeout(60.0))
+            try:
+                aplicacao = web.Application(client_max_size=LIMITE_CORPO_WEBHOOK)
+                aplicacao.router.add_get(self._caminho_webhook, self._rota_saude)
+                aplicacao.router.add_post(self._caminho_webhook, self._rota_webhook)
+                self._servidor = web.AppRunner(aplicacao, access_log=None)
+                await self._servidor.setup()
+                self._site = web.TCPSite(self._servidor, self._host_webhook, self._porta_webhook)
+                await self._site.start()
+            except Exception:
+                if self._servidor is not None:
+                    await self._servidor.cleanup()
+                self._servidor = None
+                self._site = None
+                if self._http is not None:
+                    await self._http.aclose()
+                self._http = None
+                raise
+
+            self._tarefa_fila = asyncio.create_task(self._processar_fila())
             self._mark_connected()
-            logger.debug("[ycloud] webhook ja estava ativo; reconexao reaproveitada (is_reconnect=%s)", is_reconnect)
+            logger.info("[ycloud] conectado: webhook=%s:%s%s numero=%s", self._host_webhook, self._porta_webhook, self._caminho_webhook, self._numero_empresarial[-4:])
             return True
-
-        self._http = httpx.AsyncClient(timeout=httpx.Timeout(60.0))
-        try:
-            aplicacao = web.Application(client_max_size=LIMITE_CORPO_WEBHOOK)
-            aplicacao.router.add_get(self._caminho_webhook, self._rota_saude)
-            aplicacao.router.add_post(self._caminho_webhook, self._rota_webhook)
-            self._servidor = web.AppRunner(aplicacao, access_log=None)
-            await self._servidor.setup()
-            self._site = web.TCPSite(self._servidor, self._host_webhook, self._porta_webhook)
-            await self._site.start()
-        except Exception:
-            if self._servidor is not None:
-                await self._servidor.cleanup()
-            self._servidor = None
-            self._site = None
-            if self._http is not None:
-                await self._http.aclose()
-            self._http = None
-            raise
-
-        self._tarefa_fila = asyncio.create_task(self._processar_fila())
-        self._mark_connected()
-        logger.info("[ycloud] conectado: webhook=%s:%s%s numero=%s", self._host_webhook, self._porta_webhook, self._caminho_webhook, self._numero_empresarial[-4:])
-        return True
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         return await self.conectar(is_reconnect=is_reconnect)
