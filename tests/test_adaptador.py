@@ -280,7 +280,7 @@ def test_envia_texto_e_tipos_de_midia_nativos_ycloud(tmp_path):
         (tmp_path / "video.mp4").write_bytes(b"MP4")
         (tmp_path / "audio.ogg").write_bytes(b"OGG")
 
-        assert (await adaptador.enviar_texto("5511999999999", "Ola")).success
+        assert (await adaptador.enviar_texto("5511999999999", "Pre-API compression diagnostic")).success
         assert (await adaptador.send_document("5511999999999", str(tmp_path / "boleto.pdf"))).success
         assert (await adaptador.send_image_file("5511999999999", str(tmp_path / "imagem.png"))).success
         assert (await adaptador.send_video("5511999999999", str(tmp_path / "video.mp4"))).success

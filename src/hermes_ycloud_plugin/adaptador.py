@@ -163,13 +163,6 @@ PRAZO_RETENCAO_EVENTOS_DIAS = 90
 ATRASO_AGRUPAMENTO_TEXTO_PADRAO_SEGUNDOS = 10.0
 ATRASO_AGRUPAMENTO_TEXTO_LONGO_PADRAO_SEGUNDOS = 15.0
 LIMITE_TEXTO_LONGO_AGRUPAMENTO = 1024
-TERMOS_STATUS_INTERNO = (
-    "preflight compression",
-    "pre-api compression",
-    "compacting context",
-    "gateway shutting down",
-    "interrupting current task",
-)
 FORMATOS_AUDIO_YCLOUD = frozenset({"audio/aac", "audio/amr", "audio/mp4", "audio/mpeg", "audio/ogg"})
 FORMATOS_IMAGEM_YCLOUD = frozenset({"image/jpeg", "image/png"})
 FORMATOS_VIDEO_YCLOUD = frozenset({"video/mp4", "video/3gpp"})
@@ -440,11 +433,6 @@ def _data_evento(valor: Any) -> datetime:
         except ValueError:
             pass
     return datetime.now(timezone.utc)
-
-
-def _status_interno(texto: str) -> bool:
-    normalizado = str(texto or "").lower()
-    return any(termo in normalizado for termo in TERMOS_STATUS_INTERNO)
 
 
 def _extrair_id_resposta(dados: Any) -> Optional[str]:
@@ -925,8 +913,6 @@ class AdaptadorYCloud(BasePlatformAdapter):
     async def enviar_texto(self, destino: str, texto: str, resposta: Optional[str] = None) -> SendResult:
         if not self._http:
             return SendResult(success=False, error="cliente HTTP nao inicializado")
-        if _status_interno(texto):
-            return SendResult(success=True, message_id="status-interno-suprimido", raw_response={"suprimido": True})
         try:
             resposta_http = await self._http.post(
                 f"{self._url_base}{CAMINHO_ENVIO_DIRETO}",
