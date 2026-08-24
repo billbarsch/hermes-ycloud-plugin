@@ -58,6 +58,20 @@ def test_payload_de_texto_contem_numero_e_resposta():
     assert payload["context"]["message_id"] == "wamid.original"
 
 
+def test_payload_de_texto_converte_quebras_de_linha_literais():
+    configuracao = PlatformConfig(extra={
+        "api_key": "teste",
+        "business_phone": "+556334124546",
+        "webhook_secret": "teste",
+        "state_path": ":memory:",
+    })
+    adaptador = AdaptadorYCloud(configuracao)
+    payload = adaptador._payload_texto("5511999999999", "Bom dia\\n\\nLinha 2\\n- item", None)
+
+    assert payload["text"]["body"] == "Bom dia\n\nLinha 2\n- item"
+    assert "\\n" not in payload["text"]["body"]
+
+
 def test_evento_de_status_nao_e_entrada_de_usuario(tmp_path):
     configuracao = PlatformConfig(extra={
         "api_key": "teste",

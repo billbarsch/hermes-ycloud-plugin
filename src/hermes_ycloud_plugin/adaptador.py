@@ -323,6 +323,12 @@ def normalizar_numero(valor: Any) -> str:
     return numeros or texto
 
 
+def normalizar_quebras_de_linha(valor: Any) -> str:
+    """Converta escapes literais produzidos por modelos em quebras reais."""
+    texto = str(valor or "")
+    return texto.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\r")
+
+
 def normalizar_numero_e164(valor: Any) -> str:
     """Normalize um telefone WhatsApp preservando o sinal de mais do E.164."""
     texto = str(valor or "").strip()
@@ -904,7 +910,7 @@ class AdaptadorYCloud(BasePlatformAdapter):
             "from": self._numero_empresarial,
             "to": destino if "@" in destino else normalizar_numero_e164(destino),
             "type": "text",
-            "text": {"body": str(texto or "")[:TAMANHO_MAXIMO_TEXTO]},
+            "text": {"body": normalizar_quebras_de_linha(texto)[:TAMANHO_MAXIMO_TEXTO]},
         }
         if resposta:
             payload["context"] = {"message_id": str(resposta)}
@@ -964,7 +970,7 @@ class AdaptadorYCloud(BasePlatformAdapter):
                     return SendResult(success=False, error="upload YCloud nao retornou id de midia", raw_response=dados_upload)
                 campo: Dict[str, Any] = {"id": media_id}
                 if legenda and tipo in {"image", "video", "document"}:
-                    campo["caption"] = legenda[:TAMANHO_MAXIMO_TEXTO]
+                    campo["caption"] = normalizar_quebras_de_linha(legenda)[:TAMANHO_MAXIMO_TEXTO]
                 if tipo == "document":
                     campo["filename"] = nome_envio
                 envio = {"from": self._numero_empresarial, "to": destino, "type": tipo, tipo: campo}
@@ -1022,7 +1028,7 @@ async def _envio_avulso(configuracao: PlatformConfig, chat_id: str, mensagem: st
         async with httpx.AsyncClient(timeout=60.0) as cliente:
             resposta = await cliente.post(
                 f"{_url_base(getattr(configuracao, 'extra', {}) or {})}{CAMINHO_ENVIO_DIRETO}",
-                json={"from": numero_empresarial, "to": destino, "type": "text", "text": {"body": mensagem[:TAMANHO_MAXIMO_TEXTO]}},
+                json={"from": numero_empresarial, "to": destino, "type": "text", "text": {"body": normalizar_quebras_de_linha(mensagem)[:TAMANHO_MAXIMO_TEXTO]}},
                 headers={**_cabecalhos(chave), "Content-Type": "application/json"},
             )
             dados = resposta.json() if resposta.content else {}
