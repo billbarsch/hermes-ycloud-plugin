@@ -1,5 +1,5 @@
 name: ycloud
-version: 0.1.0
+version: 0.2.0
 description: Adaptador de plataforma do Hermes para a API oficial WhatsApp da YCloud
 author: billbarsch
 kind: platform

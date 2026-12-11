@@ -170,15 +170,38 @@ FORMATOS_VIDEO_YCLOUD = frozenset({"video/mp4", "video/3gpp"})
 
 def _ambiente(nome: str, padrao: str = "") -> str:
     """Leia uma variavel sem registrar o seu conteudo."""
+    if nome == "HERMES_HOME":
+        try:
+            from hermes_constants import get_hermes_home
+
+            return str(get_hermes_home())
+        except ImportError:
+            pass
     try:
         from hermes_cli.config import get_env_value
-
+    except ImportError:
+        return os.getenv(nome, padrao).strip()
+    try:
+        from agent.secret_scope import (
+            build_profile_secret_scope, current_secret_scope, is_multiplex_active,
+            reset_secret_scope, set_secret_scope,
+        )
+        from hermes_constants import get_hermes_home
+    except ImportError:
         valor = get_env_value(nome)
-        if valor is not None:
-            return str(valor).strip()
-    except Exception:
-        pass
-    return os.getenv(nome, padrao).strip()
+    else:
+        if is_multiplex_active() and current_secret_scope() is None:
+            diretorio_perfil = get_hermes_home()
+            identificador_escopo = set_secret_scope(
+                build_profile_secret_scope(diretorio_perfil), profile_home=str(diretorio_perfil)
+            )
+            try:
+                valor = get_env_value(nome)
+            finally:
+                reset_secret_scope(identificador_escopo)
+        else:
+            valor = get_env_value(nome)
+    return padrao if valor is None else str(valor).strip()
 
 
 def _tipo_midia_por_mime(mime: str) -> str:
@@ -305,12 +328,34 @@ def _caminho_midia(extra: Optional[Dict[str, Any]] = None) -> Path:
     return diretorio / "runtime" / "ycloud-media"
 
 
+def _caminho_pausa_atendimento(extra: Optional[Dict[str, Any]] = None) -> Path:
+    extra = extra or {}
+    informado = str(
+        extra.get("pause_marker_path") or _ambiente("YCLOUD_PAUSE_MARKER_PATH")
+    ).strip()
+    if informado:
+        return Path(informado).expanduser()
+    diretorio = Path(_ambiente("HERMES_HOME", str(Path.home() / ".hermes")))
+    return diretorio / "atendimento_ycloud_pausado.txt"
+
+
 def _cabecalhos(chave: str) -> Dict[str, str]:
     return {"X-API-Key": chave, "Accept": "application/json"}
 
 
 def _lista_filtros(valor: str) -> set[str]:
     return {normalizar_numero(item) for item in valor.split(",") if normalizar_numero(item)}
+
+
+TERMOS_STATUS_INTERNO_SUPRIMIDOS = (
+    "already received a different message under this message id",
+)
+
+
+def eh_status_interno_suprimido(texto: Any) -> bool:
+    """Suprima avisos internos do Hermes antes de chegarem ao cliente."""
+    conteudo = str(texto or "").casefold()
+    return any(termo in conteudo for termo in TERMOS_STATUS_INTERNO_SUPRIMIDOS)
 
 
 def normalizar_numero(valor: Any) -> str:
@@ -471,6 +516,7 @@ class AdaptadorYCloud(BasePlatformAdapter):
         self._caminho_webhook = "/" + str(extra.get("webhook_path") or _ambiente("YCLOUD_WEBHOOK_PATH", CAMINHO_WEBHOOK_PADRAO)).strip("/")
         self._caminho_estado = _caminho_estado(extra)
         self._caminho_midia = _caminho_midia(extra)
+        self._caminho_pausa = _caminho_pausa_atendimento(extra)
         self._http: Optional["httpx.AsyncClient"] = None
         self._servidor: Optional[Any] = None
         self._site: Optional[Any] = None
@@ -520,6 +566,42 @@ class AdaptadorYCloud(BasePlatformAdapter):
                 )
                 """
             )
+            banco.execute(
+                """
+                CREATE TABLE IF NOT EXISTS mensagens_coexistencia (
+                    chave TEXT PRIMARY KEY,
+                    evento_id TEXT NOT NULL,
+                    tipo_evento TEXT NOT NULL,
+                    direcao TEXT NOT NULL,
+                    id_mensagem TEXT,
+                    wamid TEXT,
+                    origem TEXT,
+                    destino TEXT,
+                    tipo_mensagem TEXT,
+                    texto TEXT,
+                    carga TEXT NOT NULL,
+                    criado_em REAL NOT NULL,
+                    enviado_em REAL
+                )
+                """
+            )
+            banco.execute(
+                """
+                CREATE TABLE IF NOT EXISTS contatos_coexistencia (
+                    chave TEXT PRIMARY KEY,
+                    numero TEXT,
+                    usuario_id TEXT,
+                    usuario_pai_id TEXT,
+                    nome_completo TEXT,
+                    primeiro_nome TEXT,
+                    nome_usuario TEXT,
+                    ativo INTEGER NOT NULL DEFAULT 1,
+                    acao TEXT NOT NULL,
+                    carga TEXT NOT NULL,
+                    sincronizado_em REAL NOT NULL
+                )
+                """
+            )
             banco.execute("UPDATE eventos_webhook SET estado='pendente' WHERE estado='agrupando'")
             banco.commit()
 
@@ -537,9 +619,18 @@ class AdaptadorYCloud(BasePlatformAdapter):
                 """,
                 (limite_retencao,),
             ).rowcount
+            removidos_coexistencia = banco.execute(
+                "DELETE FROM mensagens_coexistencia WHERE criado_em < ?",
+                (limite_retencao,),
+            ).rowcount
             banco.commit()
             if removidos:
                 logger.info("[ycloud] eventos antigos removidos: quantidade=%s", removidos)
+            if removidos_coexistencia:
+                logger.info(
+                    "[ycloud] mensagens antigas de coexistencia removidas: quantidade=%s",
+                    removidos_coexistencia,
+                )
             return cursor.rowcount > 0
 
     def _proximo_evento(self) -> Optional[Tuple[str, Dict[str, Any], int]]:
@@ -670,6 +761,9 @@ class AdaptadorYCloud(BasePlatformAdapter):
         del requisicao
         return web.json_response({"ok": True, "plataforma": "ycloud"})
 
+    def _atendimento_pausado(self) -> bool:
+        return self._caminho_pausa.is_file()
+
     async def _rota_webhook(self, requisicao: Any) -> Any:
         corpo = await requisicao.read()
         assinatura = requisicao.headers.get("YCloud-Signature", "")
@@ -685,6 +779,14 @@ class AdaptadorYCloud(BasePlatformAdapter):
         if not identificador:
             return web.json_response({"erro": "evento sem id"}, status=400)
         tipo_evento = str(carga.get("type") or "").strip()
+        if tipo_evento == "whatsapp.inbound_message.received" and self._atendimento_pausado():
+            logger.info(
+                "[ycloud] atendimento pausado; evento inbound descartado antes da fila: id=%s",
+                identificador,
+            )
+            return web.json_response(
+                {"recebido": True, "ignorado": True, "motivo": "atendimento_pausado"}
+            )
         try:
             novo = self._enfileirar_evento(identificador, carga)
         except Exception:
@@ -720,7 +822,166 @@ class AdaptadorYCloud(BasePlatformAdapter):
                 logger.exception("[ycloud] erro no trabalhador da fila")
                 await asyncio.sleep(2)
 
+    def _registrar_mensagem_coexistencia(
+        self,
+        identificador: str,
+        carga: Dict[str, Any],
+        mensagem: Dict[str, Any],
+        direcao: str,
+    ) -> None:
+        tipo_evento = str(carga.get("type") or "").strip()
+        id_mensagem = str(mensagem.get("id") or "").strip()
+        wamid = str(mensagem.get("wamid") or "").strip()
+        chave_mensagem = wamid or id_mensagem or identificador
+        chave = chave_mensagem
+        origem = normalizar_numero_e164(mensagem.get("from"))
+        destino = normalizar_numero_e164(mensagem.get("to"))
+        tipo_mensagem = str(mensagem.get("type") or "").strip().lower()
+        texto = _texto_mensagem(mensagem)
+        enviado_em = _data_evento(mensagem.get("sendTime") or carga.get("createTime")).timestamp()
+        registrado_em = time.time()
+
+        with sqlite3.connect(self._caminho_estado) as banco:
+            banco.execute(
+                """
+                INSERT INTO mensagens_coexistencia (
+                    chave, evento_id, tipo_evento, direcao, id_mensagem, wamid,
+                    origem, destino, tipo_mensagem, texto, carga, criado_em, enviado_em
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(chave) DO UPDATE SET
+                    evento_id=excluded.evento_id,
+                    tipo_evento=excluded.tipo_evento,
+                    id_mensagem=excluded.id_mensagem,
+                    wamid=excluded.wamid,
+                    origem=excluded.origem,
+                    destino=excluded.destino,
+                    tipo_mensagem=excluded.tipo_mensagem,
+                    texto=excluded.texto,
+                    carga=excluded.carga,
+                    enviado_em=excluded.enviado_em
+                """,
+                (
+                    chave,
+                    identificador,
+                    tipo_evento,
+                    direcao,
+                    id_mensagem,
+                    wamid,
+                    origem,
+                    destino,
+                    tipo_mensagem,
+                    texto,
+                    json.dumps(mensagem, ensure_ascii=False),
+                    registrado_em,
+                    enviado_em,
+                ),
+            )
+            banco.commit()
+
+        logger.info(
+            "[ycloud] mensagem de coexistencia registrada: tipo=%s direcao=%s destino_final=%s",
+            tipo_evento,
+            direcao,
+            normalizar_numero(destino)[-4:],
+        )
+
+    def _sincronizar_contatos_coexistencia(self, carga: Dict[str, Any]) -> None:
+        sincronizacao = carga.get("whatsappSmbAppStateSync")
+        if not isinstance(sincronizacao, dict):
+            return
+        estados = sincronizacao.get("stateSync")
+        if not isinstance(estados, list):
+            return
+
+        quantidade = 0
+        with sqlite3.connect(self._caminho_estado) as banco:
+            for estado in estados:
+                if not isinstance(estado, dict):
+                    continue
+                contato = estado.get("contact")
+                if not isinstance(contato, dict):
+                    continue
+                numero = normalizar_numero_e164(contato.get("phoneNumber"))
+                usuario_id = str(contato.get("userId") or "").strip()
+                usuario_pai_id = str(contato.get("parentUserId") or "").strip()
+                chave = usuario_id or usuario_pai_id or numero
+                if not chave:
+                    continue
+                acao = str(estado.get("action") or "update").strip().lower()
+                ativo = 0 if acao == "remove" else 1
+                instante = estado.get("timestamp")
+                try:
+                    sincronizado_em = float(instante)
+                    if sincronizado_em > 10_000_000_000:
+                        sincronizado_em /= 1000
+                except (TypeError, ValueError):
+                    sincronizado_em = time.time()
+                banco.execute(
+                    """
+                    INSERT INTO contatos_coexistencia (
+                        chave, numero, usuario_id, usuario_pai_id, nome_completo,
+                        primeiro_nome, nome_usuario, ativo, acao, carga, sincronizado_em
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(chave) DO UPDATE SET
+                        numero=CASE WHEN excluded.numero <> '' THEN excluded.numero ELSE numero END,
+                        usuario_id=CASE WHEN excluded.usuario_id <> '' THEN excluded.usuario_id ELSE usuario_id END,
+                        usuario_pai_id=CASE WHEN excluded.usuario_pai_id <> '' THEN excluded.usuario_pai_id ELSE usuario_pai_id END,
+                        nome_completo=CASE WHEN excluded.nome_completo <> '' THEN excluded.nome_completo ELSE nome_completo END,
+                        primeiro_nome=CASE WHEN excluded.primeiro_nome <> '' THEN excluded.primeiro_nome ELSE primeiro_nome END,
+                        nome_usuario=CASE WHEN excluded.nome_usuario <> '' THEN excluded.nome_usuario ELSE nome_usuario END,
+                        ativo=excluded.ativo,
+                        acao=excluded.acao,
+                        carga=excluded.carga,
+                        sincronizado_em=excluded.sincronizado_em
+                    """,
+                    (
+                        chave,
+                        numero,
+                        usuario_id,
+                        usuario_pai_id,
+                        str(contato.get("fullName") or "").strip(),
+                        str(contato.get("firstName") or "").strip(),
+                        str(contato.get("username") or "").strip(),
+                        ativo,
+                        acao,
+                        json.dumps(estado, ensure_ascii=False),
+                        sincronizado_em,
+                    ),
+                )
+                quantidade += 1
+            banco.commit()
+
+        logger.info("[ycloud] contatos de coexistencia sincronizados: quantidade=%s", quantidade)
+
+    def _processar_evento_coexistencia(self, identificador: str, carga: Dict[str, Any]) -> bool:
+        tipo_evento = str(carga.get("type") or "").strip()
+        if tipo_evento == "whatsapp.smb.message.echoes":
+            mensagem = carga.get("whatsappMessage")
+            if isinstance(mensagem, dict):
+                self._registrar_mensagem_coexistencia(identificador, carga, mensagem, "saida_aplicativo")
+            return True
+        if tipo_evento == "whatsapp.smb.history":
+            mensagem_recebida = carga.get("whatsappInboundMessage")
+            mensagem_enviada = carga.get("whatsappMessage")
+            if isinstance(mensagem_recebida, dict):
+                self._registrar_mensagem_coexistencia(identificador, carga, mensagem_recebida, "entrada_historico")
+            elif isinstance(mensagem_enviada, dict):
+                self._registrar_mensagem_coexistencia(identificador, carga, mensagem_enviada, "saida_historico")
+            return True
+        if tipo_evento == "whatsapp.smb.app.state.sync":
+            self._sincronizar_contatos_coexistencia(carga)
+            return True
+        return False
+
     async def _processar_evento(self, identificador: str, carga: Dict[str, Any], tentativa: int) -> bool:
+        if carga.get("type") == "whatsapp.inbound_message.received" and self._atendimento_pausado():
+            logger.info(
+                "[ycloud] atendimento pausado; evento inbound descartado antes do agente: id=%s",
+                identificador,
+            )
+            return True
+        if self._processar_evento_coexistencia(identificador, carga):
+            return True
         if carga.get("type") != "whatsapp.inbound_message.received":
             return True
         mensagem = carga.get("whatsappInboundMessage")
@@ -805,6 +1066,13 @@ class AdaptadorYCloud(BasePlatformAdapter):
             await asyncio.sleep(self._atraso_do_agrupamento_texto(chave))
             evento = self._agrupamentos_texto.pop(chave, None)
             if evento is None:
+                self._marcar_eventos_agrupados(chave, True)
+                return
+            if self._atendimento_pausado():
+                logger.info(
+                    "[ycloud] atendimento pausado; lote inbound descartado antes do agente: sessao=%s",
+                    chave,
+                )
                 self._marcar_eventos_agrupados(chave, True)
                 return
             await self.handle_message(evento)
@@ -917,6 +1185,9 @@ class AdaptadorYCloud(BasePlatformAdapter):
         return payload
 
     async def enviar_texto(self, destino: str, texto: str, resposta: Optional[str] = None) -> SendResult:
+        if eh_status_interno_suprimido(texto):
+            logger.info("[ycloud] suprimido status interno do Hermes")
+            return SendResult(success=True, message_id="suppressed-runtime-status", raw_response={"suppressed": True})
         if not self._http:
             return SendResult(success=False, error="cliente HTTP nao inicializado")
         try:

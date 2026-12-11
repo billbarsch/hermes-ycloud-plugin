@@ -24,7 +24,9 @@ Nao existe credencial, payload real ou segredo de webhook neste repositorio.
 - Python 3.10 ou superior;
 - `aiohttp` e `httpx`;
 - endpoint publico HTTPS apontando para a porta do webhook;
-- um endpoint de webhook YCloud inscrito em `whatsapp.inbound_message.received`;
+- um endpoint de webhook YCloud inscrito em `whatsapp.inbound_message.received`,
+  `whatsapp.message.updated`, `whatsapp.smb.history`,
+  `whatsapp.smb.message.echoes` e `whatsapp.smb.app.state.sync`;
 - uma chave da API YCloud e o segredo devolvido ao criar o webhook.
 
 ## Variaveis do perfil
@@ -84,7 +86,18 @@ O `.env` deve ficar fora do Git. O Caddy precisa encaminhar um dominio HTTPS par
 
 ## Eventos tratados
 
-O agente reage somente a `whatsapp.inbound_message.received`. Eventos `whatsapp.message.updated`, `whatsapp.smb.history` e `whatsapp.smb.message.echoes` sao persistidos e finalizados sem iniciar uma nova conversa, evitando loops de resposta durante a coexistencia.
+O agente reage somente a `whatsapp.inbound_message.received`. Eventos
+`whatsapp.message.updated`, `whatsapp.smb.history`,
+`whatsapp.smb.message.echoes` e `whatsapp.smb.app.state.sync` sao persistidos e
+finalizados sem iniciar uma nova conversa, evitando loops de resposta durante a
+coexistencia.
+
+Mensagens importadas do historico e mensagens enviadas manualmente pelo
+WhatsApp Business ficam estruturadas na tabela `mensagens_coexistencia`, com
+deduplicacao por `wamid`. Contatos sincronizados pelo aplicativo ficam em
+`contatos_coexistencia`, incluindo remocoes. Esses dados servem para auditoria
+e integracoes futuras; eles nao sao injetados automaticamente no contexto do
+agente e nao ativam uma pausa de atendimento.
 
 O webhook responde rapidamente depois de persistir o evento. O trabalhador local processa a fila, baixa midias com `X-API-Key` e entrega o evento ao gateway Hermes. Falhas temporarias sao reprogramadas; falhas persistentes ficam marcadas como `falho` no SQLite para investigacao.
 

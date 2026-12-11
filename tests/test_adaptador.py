@@ -84,6 +84,162 @@ def test_evento_de_status_nao_e_entrada_de_usuario(tmp_path):
     assert adaptador._proximo_evento()[0] == "status-1"
 
 
+def test_evento_echo_do_aplicativo_e_persistido_sem_acionar_agente(tmp_path):
+    async def executar():
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        eventos = []
+
+        async def capturar(evento):
+            eventos.append(evento)
+
+        adaptador.handle_message = capturar
+        carga = {
+            "id": "eco-1",
+            "type": "whatsapp.smb.message.echoes",
+            "createTime": "2026-08-29T12:00:00Z",
+            "whatsappMessage": {
+                "id": "mensagem-1",
+                "wamid": "wamid.1",
+                "from": "+556334124546",
+                "to": "+5511999999999",
+                "type": "text",
+                "text": {"body": "Resposta humana"},
+                "sendTime": "2026-08-29T12:00:00Z",
+            },
+        }
+
+        assert await adaptador._processar_evento("eco-1", carga, 0)
+        historico = {
+            **carga,
+            "id": "historico-eco-1",
+            "type": "whatsapp.smb.history",
+        }
+        assert await adaptador._processar_evento("historico-eco-1", historico, 0)
+        assert eventos == []
+
+        with sqlite3.connect(tmp_path / "eventos.sqlite3") as banco:
+            linha = banco.execute(
+                "SELECT tipo_evento,direcao,wamid,texto FROM mensagens_coexistencia"
+            ).fetchone()
+            quantidade = banco.execute("SELECT COUNT(*) FROM mensagens_coexistencia").fetchone()[0]
+
+        assert linha == (
+            "whatsapp.smb.history",
+            "saida_aplicativo",
+            "wamid.1",
+            "Resposta humana",
+        )
+        assert quantidade == 1
+
+    asyncio.run(executar())
+
+
+def test_historico_coexistencia_deduplica_mensagem_por_wamid(tmp_path):
+    async def executar():
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        mensagem = {
+            "id": "mensagem-1",
+            "wamid": "wamid.duplicado",
+            "from": "+5511999999999",
+            "to": "+556334124546",
+            "type": "text",
+            "text": {"body": "Mensagem historica"},
+            "sendTime": "2026-08-29T12:00:00Z",
+        }
+        primeira = {
+            "id": "historico-1",
+            "type": "whatsapp.smb.history",
+            "whatsappInboundMessage": mensagem,
+        }
+        segunda = {
+            "id": "historico-2",
+            "type": "whatsapp.smb.history",
+            "whatsappInboundMessage": mensagem,
+        }
+
+        assert await adaptador._processar_evento("historico-1", primeira, 0)
+        assert await adaptador._processar_evento("historico-2", segunda, 0)
+
+        with sqlite3.connect(tmp_path / "eventos.sqlite3") as banco:
+            quantidade = banco.execute("SELECT COUNT(*) FROM mensagens_coexistencia").fetchone()[0]
+            evento_id = banco.execute("SELECT evento_id FROM mensagens_coexistencia").fetchone()[0]
+
+        assert quantidade == 1
+        assert evento_id == "historico-2"
+
+    asyncio.run(executar())
+
+
+def test_sincronizacao_de_contato_atualiza_e_remove_sem_acionar_agente(tmp_path):
+    async def executar():
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        eventos = []
+
+        async def capturar(evento):
+            eventos.append(evento)
+
+        adaptador.handle_message = capturar
+        adicionar = {
+            "id": "contato-1",
+            "type": "whatsapp.smb.app.state.sync",
+            "whatsappSmbAppStateSync": {
+                "stateSync": [{
+                    "contact": {
+                        "fullName": "Cliente Teste",
+                        "firstName": "Cliente",
+                        "phoneNumber": "+5511999999999",
+                        "userId": "BR.123",
+                    },
+                    "action": "add",
+                    "timestamp": 1_788_000_000_000,
+                }],
+            },
+        }
+        remover = {
+            "id": "contato-2",
+            "type": "whatsapp.smb.app.state.sync",
+            "whatsappSmbAppStateSync": {
+                "stateSync": [{
+                    "contact": {"userId": "BR.123"},
+                    "action": "remove",
+                    "timestamp": 1_788_000_001_000,
+                }],
+            },
+        }
+
+        assert await adaptador._processar_evento("contato-1", adicionar, 0)
+        assert await adaptador._processar_evento("contato-2", remover, 0)
+        assert eventos == []
+
+        with sqlite3.connect(tmp_path / "eventos.sqlite3") as banco:
+            linha = banco.execute(
+                "SELECT numero,nome_completo,ativo,acao FROM contatos_coexistencia WHERE chave=?",
+                ("BR.123",),
+            ).fetchone()
+
+        assert linha == ("+5511999999999", "Cliente Teste", 0, "remove")
+
+    asyncio.run(executar())
+
+
 def test_webhook_registra_id_e_tipo_do_evento(caplog, monkeypatch, tmp_path):
     class RequisicaoWebhookFalsa:
         headers = {"YCloud-Signature": "assinatura-valida"}
@@ -116,6 +272,42 @@ def test_webhook_registra_id_e_tipo_do_evento(caplog, monkeypatch, tmp_path):
     assert "evento-ycloud-1" in caplog.text
     assert "whatsapp.inbound_message.received" in caplog.text
     assert "duplicado=False" in caplog.text
+
+
+def test_webhook_descarta_entrada_quando_atendimento_esta_pausado(monkeypatch, tmp_path):
+    class RequisicaoWebhookFalsa:
+        headers = {"YCloud-Signature": "assinatura-valida"}
+
+        async def read(self):
+            return json.dumps({
+                "id": "evento-pausado-1",
+                "type": "whatsapp.inbound_message.received",
+            }).encode("utf-8")
+
+    async def executar():
+        marcador = tmp_path / "atendimento_ycloud_pausado.txt"
+        marcador.write_text("modo=permanente\n", encoding="utf-8")
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+            "pause_marker_path": str(marcador),
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        monkeypatch.setattr(modulo_adaptador, "verificar_assinatura", lambda *args, **kwargs: True)
+
+        resposta = await adaptador._rota_webhook(RequisicaoWebhookFalsa())
+
+        assert resposta.status == 200
+        assert json.loads(resposta.text) == {
+            "recebido": True,
+            "ignorado": True,
+            "motivo": "atendimento_pausado",
+        }
+        assert adaptador._proximo_evento() is None
+
+    asyncio.run(executar())
 
 
 def test_limpa_eventos_finais_com_mais_de_noventa_dias_ao_receber_novo(tmp_path):
@@ -280,11 +472,14 @@ class _ClienteHttpFalso:
 
 def test_envia_texto_e_tipos_de_midia_nativos_ycloud(tmp_path):
     async def executar():
+        marcador = tmp_path / "atendimento_ycloud_pausado.txt"
+        marcador.write_text("modo=permanente\n", encoding="utf-8")
         configuracao = PlatformConfig(extra={
             "api_key": "teste",
             "business_phone": "+556334124546",
             "webhook_secret": "teste",
             "state_path": str(tmp_path / "eventos.sqlite3"),
+            "pause_marker_path": str(marcador),
         })
         adaptador = AdaptadorYCloud(configuracao)
         cliente = _ClienteHttpFalso()
@@ -303,6 +498,37 @@ def test_envia_texto_e_tipos_de_midia_nativos_ycloud(tmp_path):
         envios = [requisicao["json"] for requisicao in cliente.requisicoes if requisicao["json"]]
         assert [envio["type"] for envio in envios] == ["text", "document", "image", "video", "audio"]
         assert len([requisicao for requisicao in cliente.requisicoes if requisicao["files"]]) == 4
+        await adaptador.desconectar()
+
+    asyncio.run(executar())
+
+
+def test_suprime_aviso_interno_de_mensagem_ja_admitida(tmp_path):
+    async def executar():
+        marcador = tmp_path / "atendimento_ycloud_pausado.txt"
+        marcador.write_text("modo=permanente\n", encoding="utf-8")
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+            "pause_marker_path": str(marcador),
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        cliente = _ClienteHttpFalso()
+        adaptador._http = cliente
+
+        resultado = await adaptador.send(
+            "5511999999999",
+            "⚠️ Hermes already received a different message under this message id, so this version was not saved. Send it again as a new message to continue.",
+        )
+        assert resultado.success is True
+        assert resultado.message_id == "suppressed-runtime-status"
+        assert cliente.requisicoes == []
+
+        resultado_normal = await adaptador.send("5511999999999", "Resposta normal ao cliente")
+        assert resultado_normal.success is True
+        assert len(cliente.requisicoes) == 1
         await adaptador.desconectar()
 
     asyncio.run(executar())
