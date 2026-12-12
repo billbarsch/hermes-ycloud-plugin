@@ -274,42 +274,6 @@ def test_webhook_registra_id_e_tipo_do_evento(caplog, monkeypatch, tmp_path):
     assert "duplicado=False" in caplog.text
 
 
-def test_webhook_descarta_entrada_quando_atendimento_esta_pausado(monkeypatch, tmp_path):
-    class RequisicaoWebhookFalsa:
-        headers = {"YCloud-Signature": "assinatura-valida"}
-
-        async def read(self):
-            return json.dumps({
-                "id": "evento-pausado-1",
-                "type": "whatsapp.inbound_message.received",
-            }).encode("utf-8")
-
-    async def executar():
-        marcador = tmp_path / "atendimento_ycloud_pausado.txt"
-        marcador.write_text("modo=permanente\n", encoding="utf-8")
-        configuracao = PlatformConfig(extra={
-            "api_key": "teste",
-            "business_phone": "+556334124546",
-            "webhook_secret": "teste",
-            "state_path": str(tmp_path / "eventos.sqlite3"),
-            "pause_marker_path": str(marcador),
-        })
-        adaptador = AdaptadorYCloud(configuracao)
-        monkeypatch.setattr(modulo_adaptador, "verificar_assinatura", lambda *args, **kwargs: True)
-
-        resposta = await adaptador._rota_webhook(RequisicaoWebhookFalsa())
-
-        assert resposta.status == 200
-        assert json.loads(resposta.text) == {
-            "recebido": True,
-            "ignorado": True,
-            "motivo": "atendimento_pausado",
-        }
-        assert adaptador._proximo_evento() is None
-
-    asyncio.run(executar())
-
-
 def test_limpa_eventos_finais_com_mais_de_noventa_dias_ao_receber_novo(tmp_path):
     configuracao = PlatformConfig(extra={
         "api_key": "teste",
@@ -472,14 +436,11 @@ class _ClienteHttpFalso:
 
 def test_envia_texto_e_tipos_de_midia_nativos_ycloud(tmp_path):
     async def executar():
-        marcador = tmp_path / "atendimento_ycloud_pausado.txt"
-        marcador.write_text("modo=permanente\n", encoding="utf-8")
         configuracao = PlatformConfig(extra={
             "api_key": "teste",
             "business_phone": "+556334124546",
             "webhook_secret": "teste",
             "state_path": str(tmp_path / "eventos.sqlite3"),
-            "pause_marker_path": str(marcador),
         })
         adaptador = AdaptadorYCloud(configuracao)
         cliente = _ClienteHttpFalso()
@@ -505,14 +466,11 @@ def test_envia_texto_e_tipos_de_midia_nativos_ycloud(tmp_path):
 
 def test_suprime_aviso_interno_de_mensagem_ja_admitida(tmp_path):
     async def executar():
-        marcador = tmp_path / "atendimento_ycloud_pausado.txt"
-        marcador.write_text("modo=permanente\n", encoding="utf-8")
         configuracao = PlatformConfig(extra={
             "api_key": "teste",
             "business_phone": "+556334124546",
             "webhook_secret": "teste",
             "state_path": str(tmp_path / "eventos.sqlite3"),
-            "pause_marker_path": str(marcador),
         })
         adaptador = AdaptadorYCloud(configuracao)
         cliente = _ClienteHttpFalso()

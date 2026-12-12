@@ -328,17 +328,6 @@ def _caminho_midia(extra: Optional[Dict[str, Any]] = None) -> Path:
     return diretorio / "runtime" / "ycloud-media"
 
 
-def _caminho_pausa_atendimento(extra: Optional[Dict[str, Any]] = None) -> Path:
-    extra = extra or {}
-    informado = str(
-        extra.get("pause_marker_path") or _ambiente("YCLOUD_PAUSE_MARKER_PATH")
-    ).strip()
-    if informado:
-        return Path(informado).expanduser()
-    diretorio = Path(_ambiente("HERMES_HOME", str(Path.home() / ".hermes")))
-    return diretorio / "atendimento_ycloud_pausado.txt"
-
-
 def _cabecalhos(chave: str) -> Dict[str, str]:
     return {"X-API-Key": chave, "Accept": "application/json"}
 
@@ -516,7 +505,6 @@ class AdaptadorYCloud(BasePlatformAdapter):
         self._caminho_webhook = "/" + str(extra.get("webhook_path") or _ambiente("YCLOUD_WEBHOOK_PATH", CAMINHO_WEBHOOK_PADRAO)).strip("/")
         self._caminho_estado = _caminho_estado(extra)
         self._caminho_midia = _caminho_midia(extra)
-        self._caminho_pausa = _caminho_pausa_atendimento(extra)
         self._http: Optional["httpx.AsyncClient"] = None
         self._servidor: Optional[Any] = None
         self._site: Optional[Any] = None
@@ -761,9 +749,6 @@ class AdaptadorYCloud(BasePlatformAdapter):
         del requisicao
         return web.json_response({"ok": True, "plataforma": "ycloud"})
 
-    def _atendimento_pausado(self) -> bool:
-        return self._caminho_pausa.is_file()
-
     async def _rota_webhook(self, requisicao: Any) -> Any:
         corpo = await requisicao.read()
         assinatura = requisicao.headers.get("YCloud-Signature", "")
@@ -779,14 +764,6 @@ class AdaptadorYCloud(BasePlatformAdapter):
         if not identificador:
             return web.json_response({"erro": "evento sem id"}, status=400)
         tipo_evento = str(carga.get("type") or "").strip()
-        if tipo_evento == "whatsapp.inbound_message.received" and self._atendimento_pausado():
-            logger.info(
-                "[ycloud] atendimento pausado; evento inbound descartado antes da fila: id=%s",
-                identificador,
-            )
-            return web.json_response(
-                {"recebido": True, "ignorado": True, "motivo": "atendimento_pausado"}
-            )
         try:
             novo = self._enfileirar_evento(identificador, carga)
         except Exception:
@@ -974,12 +951,6 @@ class AdaptadorYCloud(BasePlatformAdapter):
         return False
 
     async def _processar_evento(self, identificador: str, carga: Dict[str, Any], tentativa: int) -> bool:
-        if carga.get("type") == "whatsapp.inbound_message.received" and self._atendimento_pausado():
-            logger.info(
-                "[ycloud] atendimento pausado; evento inbound descartado antes do agente: id=%s",
-                identificador,
-            )
-            return True
         if self._processar_evento_coexistencia(identificador, carga):
             return True
         if carga.get("type") != "whatsapp.inbound_message.received":
@@ -1066,13 +1037,6 @@ class AdaptadorYCloud(BasePlatformAdapter):
             await asyncio.sleep(self._atraso_do_agrupamento_texto(chave))
             evento = self._agrupamentos_texto.pop(chave, None)
             if evento is None:
-                self._marcar_eventos_agrupados(chave, True)
-                return
-            if self._atendimento_pausado():
-                logger.info(
-                    "[ycloud] atendimento pausado; lote inbound descartado antes do agente: sessao=%s",
-                    chave,
-                )
                 self._marcar_eventos_agrupados(chave, True)
                 return
             await self.handle_message(evento)
