@@ -464,6 +464,28 @@ def test_envia_texto_e_tipos_de_midia_nativos_ycloud(tmp_path):
     asyncio.run(executar())
 
 
+def test_registra_id_dos_envios_do_agente_no_banco(tmp_path):
+    async def executar():
+        configuracao = PlatformConfig(extra={
+            "api_key": "teste",
+            "business_phone": "+556334124546",
+            "webhook_secret": "teste",
+            "state_path": str(tmp_path / "eventos.sqlite3"),
+        })
+        adaptador = AdaptadorYCloud(configuracao)
+        adaptador._http = _ClienteHttpFalso()
+
+        assert (await adaptador.enviar_texto("5511999999999", "Resposta do agente")).success
+
+        con = sqlite3.connect(tmp_path / "eventos.sqlite3")
+        ids = [linha[0] for linha in con.execute("SELECT id_mensagem FROM envios_agente")]
+        con.close()
+        assert ids == ["mensagem-1"]
+        await adaptador.desconectar()
+
+    asyncio.run(executar())
+
+
 def test_suprime_aviso_interno_de_mensagem_ja_admitida(tmp_path):
     async def executar():
         configuracao = PlatformConfig(extra={
@@ -482,6 +504,14 @@ def test_suprime_aviso_interno_de_mensagem_ja_admitida(tmp_path):
         )
         assert resultado.success is True
         assert resultado.message_id == "suppressed-runtime-status"
+        assert cliente.requisicoes == []
+
+        resultado_reinicio = await adaptador.send(
+            "5511999999999",
+            "⏳ Hermes is restarting — your message is saved and will be answered when it is back.",
+        )
+        assert resultado_reinicio.success is True
+        assert resultado_reinicio.message_id == "suppressed-runtime-status"
         assert cliente.requisicoes == []
 
         resultado_normal = await adaptador.send("5511999999999", "Resposta normal ao cliente")

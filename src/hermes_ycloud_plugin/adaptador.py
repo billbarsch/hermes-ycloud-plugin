@@ -338,6 +338,7 @@ def _lista_filtros(valor: str) -> set[str]:
 
 TERMOS_STATUS_INTERNO_SUPRIMIDOS = (
     "already received a different message under this message id",
+    "hermes is restarting",
 )
 
 
@@ -590,8 +591,33 @@ class AdaptadorYCloud(BasePlatformAdapter):
                 )
                 """
             )
+            banco.execute(
+                """
+                CREATE TABLE IF NOT EXISTS envios_agente (
+                    id_mensagem TEXT PRIMARY KEY,
+                    criado_em REAL NOT NULL
+                )
+                """
+            )
             banco.execute("UPDATE eventos_webhook SET estado='pendente' WHERE estado='agrupando'")
             banco.commit()
+
+    def _registrar_envio_agente(self, id_mensagem: Optional[str]) -> None:
+        """Guarda o id das mensagens enviadas por nos, para o eco do app nao ser lido como humano."""
+        identificador = str(id_mensagem or "").strip()
+        if not identificador or identificador.startswith("suppressed"):
+            return
+        limite_retencao = time.time() - (PRAZO_RETENCAO_EVENTOS_DIAS * 24 * 60 * 60)
+        try:
+            with sqlite3.connect(self._caminho_estado) as banco:
+                banco.execute(
+                    "INSERT OR IGNORE INTO envios_agente(id_mensagem,criado_em) VALUES(?,?)",
+                    (identificador, time.time()),
+                )
+                banco.execute("DELETE FROM envios_agente WHERE criado_em < ?", (limite_retencao,))
+                banco.commit()
+        except Exception:
+            logger.warning("[ycloud] nao foi possivel registrar o id do envio do agente")
 
     def _enfileirar_evento(self, identificador: str, carga: Dict[str, Any]) -> bool:
         limite_retencao = time.time() - (PRAZO_RETENCAO_EVENTOS_DIAS * 24 * 60 * 60)
@@ -1163,7 +1189,9 @@ class AdaptadorYCloud(BasePlatformAdapter):
             dados = resposta_http.json() if resposta_http.content else {}
             if resposta_http.status_code >= 300:
                 return SendResult(success=False, error=f"HTTP {resposta_http.status_code}: {resposta_http.text[:300]}", raw_response=dados, retryable=resposta_http.status_code >= 500)
-            return SendResult(success=True, message_id=_extrair_id_resposta(dados), raw_response=dados)
+            resultado = SendResult(success=True, message_id=_extrair_id_resposta(dados), raw_response=dados)
+            self._registrar_envio_agente(resultado.message_id)
+            return resultado
         except Exception as exc:
             logger.error("[ycloud] erro ao enviar texto: %s", exc)
             return SendResult(success=False, error=str(exc), retryable=True)
@@ -1219,7 +1247,9 @@ class AdaptadorYCloud(BasePlatformAdapter):
                 dados_envio = resposta_http.json() if resposta_http.content else {}
                 if resposta_http.status_code >= 300:
                     return SendResult(success=False, error=f"envio YCloud HTTP {resposta_http.status_code}: {resposta_http.text[:300]}", raw_response=dados_envio, retryable=resposta_http.status_code >= 500)
-                return SendResult(success=True, message_id=_extrair_id_resposta(dados_envio), raw_response=dados_envio)
+                resultado = SendResult(success=True, message_id=_extrair_id_resposta(dados_envio), raw_response=dados_envio)
+                self._registrar_envio_agente(resultado.message_id)
+                return resultado
         except Exception as exc:
             logger.error("[ycloud] erro ao enviar midia: %s", exc)
             return SendResult(success=False, error=str(exc), retryable=True)
