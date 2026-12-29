@@ -339,6 +339,11 @@ def _lista_filtros(valor: str) -> set[str]:
 TERMOS_STATUS_INTERNO_SUPRIMIDOS = (
     "already received a different message under this message id",
     "hermes is restarting",
+    "plugins updated automatically",
+    "hermes plugins auto-update off",
+    "needs your review; nothing was changed. run `hermes plugins update",
+    "needs a newer hermes; nothing was changed. run `hermes update`",
+    "could not be applied automatically. run `hermes plugins update",
 )
 
 

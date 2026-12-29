@@ -514,6 +514,24 @@ def test_suprime_aviso_interno_de_mensagem_ja_admitida(tmp_path):
         assert resultado_reinicio.message_id == "suppressed-runtime-status"
         assert cliente.requisicoes == []
 
+        resultado_plugins = await adaptador.send(
+            "5511999999999",
+            "✓ Plugins updated automatically: google (1b6b4148 → 74185f30), qqbot (e20fbfce → ca1a339b), "
+            "weixin (e20fbfce → 4a7abc77). Turn this off with `hermes plugins auto-update off`.",
+        )
+        assert resultado_plugins.success is True
+        assert resultado_plugins.message_id == "suppressed-runtime-status"
+        assert cliente.requisicoes == []
+
+        resultado_revisao = await adaptador.send(
+            "5511999999999",
+            "Plugin update for hermes-mobile-app-connector needs your review; nothing was changed. "
+            "Run `hermes plugins update hermes-mobile-app-connector` in a terminal. (Updating adds hooks)",
+        )
+        assert resultado_revisao.success is True
+        assert resultado_revisao.message_id == "suppressed-runtime-status"
+        assert cliente.requisicoes == []
+
         resultado_normal = await adaptador.send("5511999999999", "Resposta normal ao cliente")
         assert resultado_normal.success is True
         assert len(cliente.requisicoes) == 1
