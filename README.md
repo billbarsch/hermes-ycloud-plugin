@@ -50,8 +50,8 @@ YCLOUD_HOME_NUMBER=+5511888888888
 YCLOUD_HERMES_PROFILE=atendenteagilcontabil-ycloud
 YCLOUD_STATE_PATH=/opt/data/profiles/atendenteagilcontabil-ycloud/runtime/ycloud_eventos.sqlite3
 YCLOUD_MEDIA_PATH=/opt/data/profiles/atendenteagilcontabil-ycloud/runtime/ycloud-media
-YCLOUD_TEXT_BATCH_DELAY_SECONDS=10
-YCLOUD_TEXT_BATCH_SPLIT_DELAY_SECONDS=15
+YCLOUD_TEXT_BATCH_DELAY_SECONDS=25
+YCLOUD_TEXT_BATCH_SPLIT_DELAY_SECONDS=35
 YCLOUD_TEXT_BATCH_LONG_THRESHOLD=1024
 ```
 
@@ -105,9 +105,9 @@ Na entrada de cada novo evento, o plugin remove do SQLite somente registros
 terminais (`processado` ou `falho`) com mais de 90 dias. Eventos pendentes ou em
 processamento nao sao removidos, evitando perda de mensagens ainda nao tratadas.
 
-Mensagens de texto consecutivas da mesma conversa aguardam dez segundos depois da
+Mensagens de texto consecutivas da mesma conversa aguardam 25 segundos depois da
 ultima mensagem antes de serem entregues juntas ao Hermes. Textos com pelo menos
-1.024 caracteres usam quinze segundos. Imagens, audios, videos e documentos nao
+1.024 caracteres usam 35 segundos. Imagens, audios, videos e documentos nao
 entram nessa espera e seguem imediatamente. Os valores podem ser alterados no
 `extra` da plataforma com `text_batch_delay_seconds`,
 `text_batch_split_delay_seconds` e `text_batch_long_threshold`, ou pelas variaveis

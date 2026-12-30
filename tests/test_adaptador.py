@@ -362,6 +362,25 @@ def test_reconexao_reaproveita_webhook_ja_aberto(tmp_path, monkeypatch):
     asyncio.run(executar())
 
 
+def test_usa_vinte_e_cinco_e_trinta_e_cinco_segundos_por_padrao(monkeypatch, tmp_path):
+    for nome in (
+        "YCLOUD_TEXT_BATCH_DELAY_SECONDS",
+        "YCLOUD_TEXT_BATCH_SPLIT_DELAY_SECONDS",
+        "YCLOUD_TEXT_BATCH_LONG_THRESHOLD",
+    ):
+        monkeypatch.delenv(nome, raising=False)
+    configuracao = PlatformConfig(extra={
+        "api_key": "teste",
+        "business_phone": "+556334124546",
+        "webhook_secret": "teste",
+        "state_path": str(tmp_path / "eventos.sqlite3"),
+    })
+    adaptador = AdaptadorYCloud(configuracao)
+    assert adaptador._atraso_agrupamento_texto_segundos == 25.0
+    assert adaptador._atraso_agrupamento_texto_longo_segundos == 35.0
+    assert adaptador._limite_texto_longo_agrupamento == 1024
+
+
 def test_midia_nao_entra_no_agrupamento(tmp_path):
     async def executar():
         configuracao = PlatformConfig(extra={
